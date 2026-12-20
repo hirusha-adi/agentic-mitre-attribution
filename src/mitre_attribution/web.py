@@ -3,7 +3,9 @@
 import argparse
 import json
 import os
+import sqlite3
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -14,8 +16,9 @@ import requests
 from flask import Flask, Response, request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .agent import Attributor
+from .agent import DEFAULT_TARGET, MAX_TARGET, Attributor
 from .catalog import CatalogError, load_catalog
+from .history import History
 from .llm import DEFAULT_BASE_URL, DEFAULT_MODEL, ChatModel
 
 
@@ -36,6 +39,8 @@ class Settings(BaseModel):
     reasoning_effort: str | None = None
     include_description: bool = True
     stream_model: bool = False
+    technique_target: int = Field(default=DEFAULT_TARGET, ge=0, le=MAX_TARGET)
+    save_history: bool = False
     catalog_mode: Literal["auto", "offline", "refresh", "file"] = "auto"
     catalog_path: str | None = None
 
@@ -79,7 +84,18 @@ class _Disconnected(Exception):
     pass
 
 
-def _stream(alerts: list, settings: Settings) -> Iterator[str]:
+class HistoryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    query: str = ""
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+_STORAGE_ERRORS = (OSError, sqlite3.Error, ValueError)
+_HISTORY_WARNING = json.dumps({"type": "history_warning"}) + "\n"
+
+
+def _stream(alerts: list, settings: Settings, history: History) -> Iterator[str]:
     # A synchronous model call may take minutes. Stream progress from its worker and
     # periodically write a blank line so a disconnected browser stops further calls.
     events = Queue()
@@ -124,7 +140,9 @@ def _stream(alerts: list, settings: Settings) -> Iterator[str]:
                 reasoning_effort=settings.reasoning_effort or None,
                 on_delta=model_delta if settings.stream_model else None,
             )
-            agent = Attributor(catalog, model, progress=progress)
+            agent = Attributor(
+                catalog, model, progress=progress, technique_target=settings.technique_target
+            )
             for index, alert in enumerate(alerts):
                 progress("start", f"Alert {index + 1} of {len(alerts)}")
                 try:
@@ -148,6 +166,16 @@ def _stream(alerts: list, settings: Settings) -> Iterator[str]:
         finally:
             events.put({"type": "done"})
 
+    # History is a web-only observer. A storage failure must not lose live results
+    # or cause a second model request. Save each outcome before sending it.
+    run_id = None
+    if settings.save_history:
+        try:
+            run_id = history.start(alerts, settings.model, settings.technique_target)
+        except _STORAGE_ERRORS:
+            yield _HISTORY_WARNING
+    failures = 0
+    problem = None
     Thread(target=run, daemon=True).start()
     try:
         while True:
@@ -156,21 +184,48 @@ def _stream(alerts: list, settings: Settings) -> Iterator[str]:
             except Empty:
                 yield "\n"
                 continue
+            if run_id:
+                try:
+                    if event.get("stage") == "catalog":
+                        event["run_id"] = run_id
+                    elif event["type"] == "result":
+                        history.record(run_id, event["index"], result=event["result"])
+                    elif event["type"] == "error":
+                        if event["index"] is None:
+                            problem = event["detail"]
+                        else:
+                            failures += 1
+                            history.record(run_id, event["index"], error=event["detail"])
+                    elif event["type"] == "done":
+                        status = "partial" if failures else "completed"
+                        if problem or failures == len(alerts):
+                            status = "failed"
+                        history.finish(run_id, status, problem)
+                        run_id = None
+                except _STORAGE_ERRORS:
+                    run_id = None
+                    yield _HISTORY_WARNING
             yield json.dumps(event, allow_nan=False) + "\n"
             if event["type"] == "done":
                 break
     finally:
         disconnected.set()
+        if run_id:
+            with suppress(*_STORAGE_ERRORS):
+                history.finish(run_id, "stopped")
 
 
-def create_app() -> Flask:
+def create_app(history_path: Path | None = None) -> Flask:
     app = Flask(__name__)
+    history = History(history_path)
     app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"]
 
     @app.before_request
     def local_only():
         if not request.path.startswith("/api/"):
             return None
+        if request.method == "DELETE" and request.headers.get("X-History-Action") != "delete":
+            return {"error": "Missing history deletion header."}, 403
         origin = request.headers.get("Origin")
         if (origin is not None and origin != request.host_url.rstrip("/")) or request.headers.get(
             "Sec-Fetch-Site"
@@ -195,6 +250,35 @@ def create_app() -> Flask:
     @app.get("/")
     def index():
         return app.send_static_file("index.html")
+
+    @app.post("/api/history/search")
+    def search_history():
+        try:
+            query = HistoryQuery.model_validate(request.get_json(silent=True))
+        except ValidationError:
+            return {"error": "Invalid history search or page."}, 400
+        try:
+            return history.list(**query.model_dump())
+        except _STORAGE_ERRORS:
+            return {"error": "Could not read local history."}, 503
+
+    @app.get("/api/history/<run_id>")
+    @app.delete("/api/history/<run_id>")
+    @app.delete("/api/history")
+    def saved_run(run_id=None):
+        try:
+            if run_id is None:
+                history.clear()
+                return {"deleted": True}
+            if request.method == "DELETE":
+                if history.delete(run_id):
+                    return {"deleted": True}
+            elif (saved := history.get(run_id)) is not None:
+                # Preserve the original alert key order for export and reuse.
+                return Response(json.dumps(saved, allow_nan=False), mimetype="application/json")
+            return {"error": "This run is no longer in history."}, 404
+        except _STORAGE_ERRORS:
+            return {"error": "Could not access local history."}, 503
 
     @app.get("/api/config")
     @app.post("/api/models")
@@ -237,7 +321,7 @@ def create_app() -> Flask:
         if settings.catalog_mode == "file" and not settings.catalog_path:
             return {"error": "Enter a local Enterprise ATT&CK JSON file path."}, 400
         return Response(
-            _stream(body["alerts"], settings),
+            _stream(body["alerts"], settings, history),
             mimetype="application/x-ndjson",
             headers={"X-Accel-Buffering": "no"},
         )

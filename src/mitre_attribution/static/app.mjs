@@ -3,6 +3,7 @@ import { initSettings, settings, updateHeader } from "./settings.mjs";
 import { setMotion } from "./wave.mjs";
 import { parseAlerts, readJSON } from "./parse.mjs";
 import { ready, begin, eventReceived, finish, resetOutput } from "./output.mjs";
+import { savedInputs } from "./history.mjs";
 
 const input = $("#input");
 const composer = $(".composer");
@@ -31,6 +32,15 @@ const examples = [
     value: {
       id: "demo-102",
       alert: "Unauthorized task created in Windows Task Scheduler to run every day.",
+    },
+  },
+  {
+    label: "Multi-action alert",
+    glyph: "activity",
+    value: {
+      id: "multi-activity",
+      message:
+        "An unauthorized PowerShell script enumerated running processes, listed all local user accounts and local groups, queried the computer's OS version and network adapter configuration, and created a scheduled task in Windows Task Scheduler.",
     },
   },
   {
@@ -90,6 +100,18 @@ function setText(value) {
   setFormat("auto");
   input.focus({ preventScroll: true });
 }
+$("#history-reuse").onclick = () => {
+  if (controller) return;
+  const text = JSON.stringify(savedInputs(), null, 2);
+  if (
+    input.value.trim() &&
+    input.value !== text &&
+    !confirm("Replace the current editor contents with these saved alerts?")
+  )
+    return;
+  setText(text);
+  composer.scrollIntoView({ block: "center" });
+};
 input.oninput = inputChanged;
 input.onscroll = () => {
   $("#gutter").scrollTop = input.scrollTop;
@@ -151,7 +173,7 @@ $("#expand").onclick = () => expand(!composer.classList.contains("expanded"));
 
 function running(active) {
   input.readOnly = active;
-  for (const id of ["clear", "example", "expand", "model", "format", "settings", "upload"]) {
+  for (const id of ["clear", "example", "expand", "model", "format", "settings", "upload", "history-reuse"]) {
     $("#" + id).disabled = active;
   }
   $("#run").classList.toggle("running", active);
@@ -234,6 +256,9 @@ const compact = matchMedia("(max-width: 570px)");
 const placeholder = input.placeholder;
 function updateHint() {
   input.placeholder = compact.matches ? "Paste alerts here…" : placeholder;
+  $("#history-search").placeholder = compact.matches
+    ? "Search history"
+    : "Search alerts, techniques or models";
 }
 compact.onchange = updateHint;
 updateHint();

@@ -1,6 +1,6 @@
 # Agentic MITRE Attribution
 
-Enrich a single SOC alert with MITRE ATT&CK Enterprise techniques and sub-techniques. The agent searches MITRE's catalog by keyword, checks the evidence with a local language model, and adds a `mitre_attack` field to the original JSON object. It uses no embeddings, vector database, SIEM-specific schema or alert history.
+Enrich SOC alerts with MITRE ATT&CK Enterprise techniques and sub-techniques. The agent searches MITRE's catalog by keyword, checks the evidence with a local language model, and adds a `mitre_attack` field to the original JSON object. Each alert is analyzed independently, without embeddings, a vector database or a SIEM-specific schema. Saved web runs are for your review and never enter model requests.
 
 ## Quick start
 
@@ -16,11 +16,22 @@ Open [the local workspace](http://127.0.0.1:8741). The server binds to the loopb
 
 1. Paste an alert, drop a file into the editor, or choose **Load example**. Auto-detect accepts a JSON object, an array of objects, JSON Lines, or one multiline text alert. Choose **Text per line** to treat separate log lines as separate alerts.
 2. Choose a model and click **Run analysis** or press Ctrl/⌘ + Enter. **Agent activity** shows the current alert, extracted terms, search rounds, candidate counts and evidence checks. Stopping prevents further work once the server detects the disconnect. A model call already in progress may still finish.
-3. **Results** shows each alert as it finishes. Select **View evidence** for the original quote or **View input** for the complete alert. Technique IDs link to the official ATT&CK pages. Copy or download the enriched JSON before closing the page. A failed record has its own error and remaining alerts continue.
+3. **Results** shows each alert as it finishes. Select **View evidence** for the original quote or **View input** for the complete alert. Technique IDs link to the official ATT&CK pages. Copy or download the enriched JSON. A failed record has its own error and remaining alerts continue.
+4. Open **History** to search saved runs by alert content, technique ID, technique name or model. Select a run to review its inputs and results or export the processed records. **Reuse input** loads the original alerts into the editor. Only **Run analysis** sends them to the currently selected model.
 
 **Settings** controls the model, API URL, optional API key, reasoning effort, streaming, alert description and catalog source. Refresh the model list after changing endpoints. The local file option expects a path on the computer running the server. **Update now** refreshes the public catalog cache.
 
-The app keeps alerts, results and browser settings in memory for the current page. Reloading resets the workspace. It sends complete alerts to the selected model endpoint, which defaults to `http://127.0.0.1:11434/v1`. Choose a trusted endpoint and local model for sensitive data. The first analysis downloads MITRE's public Enterprise catalog if needed. The web assets are bundled and require no JavaScript build or external CDN.
+Use **Settings → Technique target per alert** to aim for 5, 10 or 20 matches, or choose **Strict review** for a conservative pass without a count target. Scores below 50% are labeled **Low confidence** to help distinguish tentative leads.
+
+The app sends complete alerts to the selected model endpoint, which defaults to `http://127.0.0.1:11434/v1`. Choose a trusted endpoint and local model for sensitive data. The first analysis downloads MITRE's public Enterprise catalog if needed. The web assets are bundled and require no JavaScript build or external CDN.
+
+### Local history
+
+The browser enables **Save runs to local history** by default. Turn it off in Settings before running alerts you do not want saved. This preference is remembered by the browser when local storage is available. Other settings reset on reload. The CLI does not write web history. Direct `/api/analyze` clients opt in with `settings.save_history` set to `true` and can set `settings.technique_target` to an integer from 0 to 20.
+
+The local server stores original alerts, model name, target, time, status, final results and per-alert errors in `~/.local/share/mitre-attribution/history.sqlite3` (or under `$XDG_DATA_HOME`). The SQLite file is unencrypted and created with owner-only permissions on Unix. Any browser with access to this local server can view its history. API settings such as credentials and the live model stream are excluded. Sensitive values in the alerts themselves are saved as provided.
+
+Each alert's result is saved as it finishes. Stopped or interrupted batches retain their inputs and completed records. Use the trash button to delete a saved run or **Clear all** to remove the full history. Clearing the editor leaves saved history intact. Runs from before history was enabled cannot be recovered.
 
 ### Inspect a model call
 

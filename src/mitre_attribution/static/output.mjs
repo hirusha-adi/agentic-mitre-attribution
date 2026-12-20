@@ -1,3 +1,5 @@
+import { resultCard, downloadJson } from "./results.mjs";
+import { showHistory, trackRun } from "./history.mjs";
 import { $, el, icon, toast } from "./ui.mjs";
 import { readJSON } from "./parse.mjs";
 
@@ -143,10 +145,11 @@ export function resetOutput() {
   $(".empty").hidden = false;
   $(".empty p").textContent = "Run an analysis to see techniques for each alert.";
   $(".run-summary").hidden = true;
+  $("#history-warning").hidden = true;
   $("#timer").textContent = "00:00";
   $("#result-count").textContent = "0";
   $("#result-count").classList.remove("has-results");
-  tab(false);
+  tab("activity");
 }
 export function ready(settings, connected, name) {
   if (hasRun) return;
@@ -156,89 +159,32 @@ export function ready(settings, connected, name) {
   line("model", settings.model + " selected");
   line("ready", "Waiting for alert input");
 }
-function tab(results) {
-  for (const id of ["activity", "results"]) {
-    const current = (id === "results") === results;
+const panels = ["activity", "results", "history"];
+function tab(name) {
+  for (const id of panels) {
+    const current = id === name;
     const button = $("#" + id + "-tab");
     button.setAttribute("aria-selected", String(current));
     button.tabIndex = current ? 0 : -1;
     $("#" + id).hidden = !current;
   }
+  $(".output-bar .tools").hidden = name === "history";
   outputControls();
-  $("#copy").disabled = results && !records.length;
-  $("#download").hidden = !results || !records.length;
-  if (!results) log.scrollTop = log.scrollHeight;
+  $("#copy").disabled = name === "results" && !records.length;
+  $("#download").hidden = name !== "results" || !records.length;
+  if (name === "activity") log.scrollTop = log.scrollHeight;
+  if (name === "history") showHistory();
 }
-$("#activity-tab").onclick = () => tab(false);
-$("#results-tab").onclick = () => tab(true);
+for (const id of panels) $("#" + id + "-tab").onclick = () => tab(id);
 $(".tabs").onkeydown = (e) => {
   if (["ArrowRight", "ArrowLeft"].includes(e.key)) {
-    tab($("#results").hidden);
+    e.preventDefault();
+    const current = panels.findIndex((id) => !$("#" + id).hidden);
+    const step = e.key === "ArrowRight" ? 1 : -1;
+    tab(panels[(current + step + panels.length) % panels.length]);
     $(".tabs [aria-selected=true]").focus();
   }
 };
-function techniqueRow(t) {
-  const row = el("tr");
-  const name = el("td");
-  const link = el("a", t.id);
-  link.href = "https://attack.mitre.org/techniques/" + t.id.replace(".", "/") + "/";
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.append(icon("arrow-up-right"));
-  name.append(el("strong", t.name), link);
-  const reason = el("td", t.reason);
-  const evidence = el("details");
-  evidence.append(el("summary", "View evidence"), el("blockquote", t.evidence));
-  reason.append(evidence);
-  const confidence = el("td", Math.round(t.confidence * 100) + "%", "confidence");
-  confidence.title = "Model confidence, not alert severity";
-  const bar = el("progress");
-  bar.value = t.confidence;
-  bar.setAttribute("aria-label", "Model confidence");
-  bar.style.setProperty(
-    "--score",
-    t.confidence >= 0.8 ? "var(--green)" : t.confidence >= 0.5 ? "var(--blue)" : "#efb962",
-  );
-  confidence.append(bar);
-  row.append(name, reason, confidence);
-  return row;
-}
-function card(index, data, error, original) {
-  const article = el("article", "", "result");
-  const header = el("div", "", "result-heading");
-  const id = original.event_id ?? original.id ?? original.alert_id;
-  const showId = ["number", "string"].includes(typeof id) && String(id) !== String(index + 1);
-  const label = "Alert " + (index + 1) + (showId ? " · " + String(id).slice(0, 52) : "");
-  const info = data?.mitre_attack;
-  const count = info?.techniques.length;
-  const badge = error ? "Failed" : count + (count === 1 ? " technique" : " techniques");
-  header.append(el("h3", label), el("span", badge, "count" + (count ? " has-results" : "")));
-  const toggle = el("button", "View input");
-  const source = el("pre");
-  source.hidden = true;
-  toggle.setAttribute("aria-expanded", "false");
-  toggle.onclick = () => {
-    source.hidden = !source.hidden;
-    source.textContent = source.hidden ? "" : JSON.stringify(original, null, 2);
-    toggle.textContent = source.hidden ? "View input" : "Hide input";
-    toggle.setAttribute("aria-expanded", String(!source.hidden));
-  };
-  header.append(toggle);
-  article.append(header, source);
-  if (error) article.append(el("p", error, "error"));
-  if (info?.description) article.append(el("p", info.description));
-  if (count === 0) article.append(el("p", "No technique had enough supporting evidence."));
-  if (count) {
-    const table = el("table");
-    table.setAttribute("aria-label", label + " techniques");
-    const headings = table.createTHead().insertRow();
-    for (const title of ["Technique", "Reason", "Confidence"]) headings.append(el("th", title));
-    const body = table.createTBody();
-    for (const item of info.techniques) body.append(techniqueRow(item));
-    article.append(table);
-  }
-  $("#cards").append(article);
-}
 function timer() {
   const seconds = Math.floor((performance.now() - startTime) / 1000);
   $("#timer").textContent = [Math.floor(seconds / 60), seconds % 60]
@@ -263,11 +209,16 @@ export function begin(count) {
 }
 export function eventReceived(event, alerts) {
   const { type, stage, index, detail, result } = event;
+  if (type === "history_warning") {
+    $("#history-warning").hidden = false;
+    return;
+  }
   if (type === "model_delta") {
     modelDelta(event.channel, event.text);
     return;
   }
   if (type === "progress") {
+    if (event.run_id) trackRun(event.run_id);
     if (stage === "start") $("#run-label").textContent = "Analyzing alert " + (index + 1) + " of " + total;
     line(stage, detail);
     return;
@@ -281,13 +232,13 @@ export function eventReceived(event, alerts) {
     failed++;
   }
   records.push(result || { alert: alerts[index], error: detail });
-  card(index, result, detail, alerts[index]);
+  $("#cards").append(resultCard(index, result, detail, alerts[index]));
   $("#result-count").textContent = records.length;
   $("#result-count").classList.add("has-results");
   $(".empty").hidden = true;
   $("#progress").value = records.length;
   $("#progress-count").textContent = records.length + " of " + total + " processed";
-  if (!$("#results").hidden) tab(true);
+  if (!$("#results").hidden) tab("results");
 }
 export function finish(interruption) {
   clearInterval(elapsed);
@@ -302,30 +253,26 @@ export function finish(interruption) {
         ? "Completed with " + failed + (failed === 1 ? " error" : " errors")
         : "Analysis complete");
   $("#run-label").textContent = summary;
+  const inspectingHistory = !$("#history").hidden;
+  trackRun(null);
   if (interruption || globalError) {
     if (interruption) line("stopped", interruption);
     if (!records.length) $(".empty p").textContent = "No results available for this run.";
-    tab(false);
+    if (!inspectingHistory) tab("activity");
   } else {
     line("done", summary);
     // Leave the log in place if the user scrolled back to inspect an earlier response.
     if (!$("#activity").hidden && !following()) return;
-    tab(true);
+    if (!inspectingHistory) tab("results");
   }
+  if (inspectingHistory) return;
   const panel = $(".output");
   if (panel.getBoundingClientRect().bottom > innerHeight) {
     panel.scrollIntoView({ block: panel.offsetHeight > innerHeight - 40 ? "start" : "nearest" });
   }
 }
-const asJson = () => JSON.stringify(total === 1 ? records[0] : records, null, 2);
-$("#download").onclick = () => {
-  const url = URL.createObjectURL(new Blob([asJson()], { type: "application/json" }));
-  const a = el("a");
-  a.download = "mitre-attribution.json";
-  a.href = url;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
+const resultData = () => (total === 1 ? records[0] : records);
+$("#download").onclick = () => downloadJson(resultData(), "mitre-attribution.json");
 $("#copy").onclick = async () => {
   const text = $("#results").hidden
     ? [...log.children]
@@ -338,7 +285,7 @@ $("#copy").onclick = async () => {
           return [heading, ...output].join("\n");
         })
         .join("\n")
-    : asJson();
+    : JSON.stringify(resultData(), null, 2);
   try {
     await navigator.clipboard.writeText(text);
     toast("Copied to clipboard");

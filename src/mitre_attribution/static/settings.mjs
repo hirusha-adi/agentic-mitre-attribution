@@ -8,6 +8,8 @@ const defaults = {
   model: "qwen3.5:9b",
   include_description: true,
   stream_model: true,
+  technique_target: 5,
+  save_history: true,
   reasoning_effort: "",
   api_key: "",
   catalog_mode: "auto",
@@ -21,6 +23,14 @@ let configLoaded = false;
 let edited = false;
 let notify;
 export let settings = { ...defaults };
+
+function historyPreference() {
+  try {
+    return localStorage.getItem("mitre.saveHistory") !== "false";
+  } catch {
+    return defaults.save_history;
+  }
+}
 
 const local = (url) => {
   try {
@@ -37,9 +47,9 @@ export function updateHeader() {
   $("#connection").title = url;
   $("#model-label").textContent = settings.model;
   $("#model").title = settings.model;
-  $("#privacy").textContent = local(url)
-    ? "Local endpoint · Alerts are not saved by this app"
-    : "Alerts will be sent to " + new URL(url).host;
+  const destination = local(url) ? "Local endpoint" : "Alerts will be sent to " + new URL(url).host;
+  $("#privacy").textContent =
+    destination + (settings.save_history ? " · History saved locally" : " · History off");
   notify(settings, enabled, name);
 }
 function sourceChanged() {
@@ -81,6 +91,7 @@ function modelList({ base_url, api_key }) {
 }
 export async function initSettings(onChange) {
   notify = onChange;
+  settings.save_history = historyPreference();
   try {
     const info = await (await api("config")).json();
     defaults.model = info.model;
@@ -89,7 +100,7 @@ export async function initSettings(onChange) {
     if (!edited) {
       models = info.models;
       enabled = info.connected;
-      settings = { ...defaults };
+      settings = { ...defaults, save_history: settings.save_history };
     }
   } catch {
     toast("Could not read the server configuration. Check settings.");
@@ -159,6 +170,8 @@ form.onsubmit = async (e) => {
   const next = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, v.trim()]));
   next.include_description = field.include_description.checked;
   next.stream_model = field.stream_model.checked;
+  next.technique_target = Number(field.technique_target.value);
+  next.save_history = field.save_history.checked;
   next.base_url = next.base_url.replace(/\/+$/, "");
   if (!next.model || (next.catalog_mode === "file" && !next.catalog_path)) {
     return status("#model-status", "Enter a model and any required catalog path.");
@@ -167,7 +180,12 @@ form.onsubmit = async (e) => {
   settings = next;
   models = draftModels;
   dialog.close();
-  toast("Settings saved for this session");
+  try {
+    localStorage.setItem("mitre.saveHistory", String(next.save_history));
+    toast("Settings saved");
+  } catch {
+    toast("Browser storage unavailable. Settings apply to this page only.");
+  }
   enabled = false;
   updateHeader();
   try {

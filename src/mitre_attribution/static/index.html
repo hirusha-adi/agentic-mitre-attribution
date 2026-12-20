@@ -113,6 +113,9 @@
             <button id="results-tab" role="tab" aria-controls="results" aria-selected="false" tabindex="-1">
               <i data-icon="table-2"></i>Results<span class="count" id="result-count">0</span>
             </button>
+            <button id="history-tab" role="tab" aria-controls="history" aria-selected="false" tabindex="-1">
+              <i data-icon="history"></i>History
+            </button>
           </div>
           <div class="tools">
             <span id="time"><i data-icon="clock-3"></i><span id="timer">00:00</span></span>
@@ -140,6 +143,9 @@
             </button>
           </div>
         </div>
+        <p id="history-warning" role="alert" hidden>
+          Could not save the complete run to local history. Export your results before leaving this page.
+        </p>
         <div class="run-summary" hidden>
           <span id="run-label"></span><span id="progress-count"></span>
           <progress id="progress" aria-label="Alerts processed"></progress>
@@ -154,8 +160,56 @@
           </div>
           <div id="cards"></div>
         </section>
+        <section id="history" role="tabpanel" aria-labelledby="history-tab" hidden>
+          <div id="history-list">
+            <div class="history-tools">
+              <label class="history-search">
+                <i data-icon="search"></i>
+                <input
+                  type="search"
+                  id="history-search"
+                  aria-label="Search history"
+                  placeholder="Search alerts, techniques or models"
+                  autocomplete="off"
+                />
+              </label>
+              <button
+                class="icon-btn"
+                id="history-refresh"
+                title="Refresh history"
+                aria-label="Refresh history"
+              >
+                <i data-icon="rotate-cw"></i>
+              </button>
+              <button id="history-clear" hidden>Clear all</button>
+            </div>
+            <div id="history-status" role="status"></div>
+            <div id="history-entries"></div>
+            <div id="history-pages" hidden>
+              <button id="history-prev">Previous</button>
+              <span id="history-range"></span>
+              <button id="history-next">Next</button>
+            </div>
+          </div>
+          <div id="history-detail" hidden>
+            <div class="history-tools">
+              <button id="history-back"><i data-icon="chevron-down"></i>All runs</button>
+              <button id="history-reuse"><i data-icon="file-code-2"></i>Reuse input</button>
+              <button
+                id="history-download"
+                class="icon-btn"
+                title="Export saved results"
+                aria-label="Export saved results"
+              >
+                <i data-icon="download"></i>
+              </button>
+            </div>
+            <div id="history-meta"></div>
+            <div id="history-cards"></div>
+          </div>
+        </section>
       </div>
-      <footer><i data-icon="lock-keyhole"></i><span id="privacy">Alerts stay in this session.</span></footer>
+      <footer><i data-icon="lock-keyhole"></i><span id="privacy">Checking settings…</span></footer>
     </main>
 
     <div id="popup" hidden></div>
@@ -233,6 +287,30 @@
           <label class="switch"
             >Generate an alert description<input type="checkbox" name="include_description" role="switch"
           /></label>
+          <label
+            >Technique target per alert
+            <select name="technique_target" aria-describedby="target-hint">
+              <option value="5">Top 5 or more</option>
+              <option value="10">Top 10 or more</option>
+              <option value="20">Top 20 or more</option>
+              <option value="0">Strict review · no target</option>
+            </select>
+          </label>
+          <p id="target-hint">
+            Ranked results include weaker matches. Every match needs evidence, so some alerts may return
+            fewer.
+          </p>
+          <label class="switch"
+            >Save runs to local history<input
+              type="checkbox"
+              name="save_history"
+              role="switch"
+              aria-describedby="history-hint"
+          /></label>
+          <p id="history-hint">
+            Stores alert inputs and results on this computer until you delete them. This preference is
+            remembered in this browser.
+          </p>
           <div class="catalog-field">
             <label
               >Enterprise ATT&amp;CK catalog

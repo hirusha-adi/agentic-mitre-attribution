@@ -10,7 +10,7 @@ from mitre_attribution.catalog import Technique
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
     for env in ["MITRE_BASE_URL", "MITRE_API_KEY", "MITRE_MODEL"]:
         monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(
@@ -24,7 +24,7 @@ def client(monkeypatch):
     )
     monkeypatch.setattr(web.requests, "get", Mock())
     monkeypatch.setattr(web.requests, "post", Mock())
-    app = web.create_app()
+    app = web.create_app(history_path=tmp_path / "history.sqlite3")
     app.testing = True
     return app.test_client()
 
@@ -181,6 +181,8 @@ def test_disconnect_stops_model_during_live_response(client, monkeypatch):
     release, cancelled = Event(), Event()
 
     def paused(self, system, data, schema):
+        if data["alert"]["id"] == 1:
+            return '{"keywords":[],"description":"Routine."}'
         self.on_delta("content", '{"keywords":')
         assert release.wait(3)
         try:
@@ -191,17 +193,26 @@ def test_disconnect_stops_model_during_live_response(client, monkeypatch):
         return '{"keywords":[]}'
 
     monkeypatch.setattr(web.ChatModel, "complete", paused)
+    alerts = [{"id": 1}, {"id": 2}]
     response = client.post(
-        "/api/analyze", json={"alerts": [{}], "settings": {"stream_model": True}}, buffered=False
+        "/api/analyze",
+        json={"alerts": alerts, "settings": {"stream_model": True, "save_history": True}},
+        buffered=False,
     )
     try:
         lines = (json.loads(line) for line in response.response if line.strip())
+        result = next(event["result"] for event in lines if event["type"] == "result")
         delta = next(event for event in lines if event["type"] == "model_delta")
-        assert delta["text"] == '{"keywords":'
+        assert delta["index"] == 1 and delta["text"] == '{"keywords":'
     finally:
         response.close()
         release.set()
     assert cancelled.wait(3)
+    (run,) = client.post("/api/history/search", json={}).json["runs"]
+    assert (run["status"], run["processed"], run["total"]) == ("stopped", 1, 2)
+    saved = client.get("/api/history/" + run["id"]).json
+    assert saved["alerts"] == alerts
+    assert saved["outcomes"] == [{"index": 0, "result": result, "error": None}]
 
 
 def test_per_alert_error_does_not_stop_following_alerts(client):
@@ -260,6 +271,10 @@ def test_invalid_settings_and_untrusted_requests_do_not_launch_work(client):
         {"catalog_mode": "file"},
         {"include_description": 1},
         {"stream_model": "false"},
+        {"save_history": "true"},
+        {"technique_target": -1},
+        {"technique_target": 21},
+        {"technique_target": True},
     ):
         res = client.post("/api/analyze", json={"alerts": [{}], "settings": settings})
         assert res.status_code == 400 and b"secret" not in res.data
@@ -299,6 +314,8 @@ def test_local_web_entry_and_assets(client):
     assert page.status_code == 200
     assert b"<title>Agentic MITRE Attribution</title>" in page.data
     assert b'name="stream_model"' in page.data
+    assert b'id="history-tab"' in page.data and b'id="history"' in page.data
+    assert b'name="technique_target"' in page.data and b'name="save_history"' in page.data
     assert b'id="input"' in page.data and b'id="activity"' in page.data
     assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
     for name in (
@@ -307,6 +324,8 @@ def test_local_web_entry_and_assets(client):
         "settings.mjs",
         "parse.mjs",
         "output.mjs",
+        "history.mjs",
+        "results.mjs",
         "ui.mjs",
         "wave.mjs",
         "icons.svg",
@@ -367,3 +386,140 @@ def test_web_batch_preserves_agent_requests_and_verdict(client):
     )
     assert post.call_args_list == original_requests
     assert stream[-2]["result"] == expected
+
+
+def test_history_survives_restart_with_results_but_no_credentials_or_drafts(
+    client, tmp_path, monkeypatch
+):
+    alerts = [{"event_id": 2**60 + 1, "message": "list processes"}, {"message": "second"}]
+    match = {
+        "id": "T1057",
+        "evidence": "list processes",
+        "reason": "Process list requested.",
+        "confidence": 0.3,
+    }
+    outputs = iter(
+        [
+            {"keywords": ["process discovery"]},
+            {"selected_ids": ["T1057"], "more_keywords": []},
+            {"techniques": [match]},
+        ]
+    )
+    inputs = []
+
+    def complete(self, system, data, schema):
+        inputs.append(data["alert"])
+        self.on_delta("reasoning", "private reasoning")
+        if data["alert"] == alerts[1]:
+            self.on_delta("content", "incomplete draft")
+            raise RuntimeError("private provider error")
+        return json.dumps(next(outputs))
+
+    monkeypatch.setattr(web.ChatModel, "complete", complete)
+    settings = {
+        "save_history": True,
+        "stream_model": True,
+        "technique_target": 7,
+        "model": "test-model",
+        "include_description": False,
+        "api_key": "private credential",
+    }
+    stream = events(client.post("/api/analyze", json={"alerts": alerts, "settings": settings}))
+    assert inputs == [alerts[0]] * 3 + [alerts[1]]
+    assert "incomplete draft" in str(stream)
+    result = next(e["result"] for e in stream if e["type"] == "result")
+    failure = next(e["detail"] for e in stream if e["type"] == "error")
+
+    reopened = web.create_app(history_path=tmp_path / "history.sqlite3").test_client()
+    listing = reopened.post("/api/history/search", json={"query": "T1057", "offset": 0, "limit": 1})
+    assert listing.headers["Cache-Control"] == "no-store"
+    assert listing.json["total"] == 1
+    (run,) = listing.json["runs"]
+    assert (run["model"], run["target"], run["status"]) == ("test-model", 7, "partial")
+    assert (run["total"], run["processed"], run["failed"], run["techniques"]) == (2, 2, 1, 1)
+    assert "alerts" not in run and "outcomes" not in run
+    saved = reopened.get("/api/history/" + run["id"])
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert saved.json["alerts"] == alerts
+    assert saved.json["outcomes"] == [
+        {"index": 0, "result": result, "error": None},
+        {"index": 1, "result": None, "error": failure},
+    ]
+    for secret in (
+        b"private credential",
+        b"private reasoning",
+        b"incomplete draft",
+        b"private provider error",
+    ):
+        assert secret not in saved.data and secret not in listing.data
+
+
+def test_history_opt_out_and_isolation_between_runs(client, monkeypatch):
+    complete = Mock(return_value='{"keywords":[],"description":"Routine."}')
+    monkeypatch.setattr(web.ChatModel, "complete", complete)
+    for text, settings in [
+        ("first", {"save_history": True}),
+        ("default", {}),
+        ("opted out", {"save_history": False}),
+    ]:
+        alert = {"message": text}
+        events(client.post("/api/analyze", json={"alerts": [alert], "settings": settings}))
+        assert complete.call_args.args[1] == {"alert": alert}
+    listing = client.post("/api/history/search", json={}).json
+    assert listing["total"] == 1
+    (run,) = listing["runs"]
+    assert run["status"] == "completed" and run["target"] == 5
+    assert client.get("/api/history/" + run["id"]).json["alerts"] == [{"message": "first"}]
+
+
+def test_history_failed_run_and_protected_delete(client):
+    web.load_catalog.side_effect = web.CatalogError("private catalog error")
+    body = {"alerts": [{"message": "example"}], "settings": {"save_history": True}}
+    for _ in range(2):
+        events(client.post("/api/analyze", json=body))
+    listing = client.post("/api/history/search", json={}).json
+    assert listing["total"] == 2
+    first, second = listing["runs"]
+    assert first["status"] == "failed"
+    url = "/api/history/" + first["id"]
+    saved = client.get(url)
+    assert saved.json["error"] and b"private catalog error" not in saved.data
+    assert client.get(url, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    headers = {"X-History-Action": "delete"}
+    for path in (url, "/api/history"):
+        assert client.delete(path).status_code in (400, 403)
+        foreign = {**headers, "Origin": "https://untrusted.example"}
+        assert client.delete(path, headers=foreign).status_code == 403
+    assert client.delete(url, headers=headers).status_code == 200
+    assert client.get(url).status_code == 404
+    assert client.get("/api/history/" + second["id"]).status_code == 200
+    assert client.delete("/api/history", headers=headers).status_code == 200
+    assert client.post("/api/history/search", json={}).json == {"runs": [], "total": 0}
+
+
+def test_history_search_rejects_invalid_pagination(client):
+    for body in ({"limit": 0}, {"offset": -1}, {"limit": "5"}):
+        assert client.post("/api/history/search", json=body).status_code == 400
+
+
+@pytest.mark.parametrize("method", ["start", "record"])
+def test_history_write_failure_warns_without_losing_or_repeating_work(client, monkeypatch, method):
+    write = Mock(side_effect=OSError("private database path"))
+    monkeypatch.setattr(web.History, method, write)
+    complete = Mock(return_value='{"keywords":[]}')
+    monkeypatch.setattr(web.ChatModel, "complete", complete)
+    settings = {"save_history": True, "include_description": False}
+    alerts = [{"id": 1}, {"id": 2}]
+    stream = events(client.post("/api/analyze", json={"alerts": alerts, "settings": settings}))
+    assert [e["type"] for e in stream if e["type"] != "progress"] == [
+        "history_warning",
+        "result",
+        "result",
+        "done",
+    ]
+    assert [e["result"] for e in stream if e["type"] == "result"] == [
+        {**alert, "mitre_attack": {"techniques": []}} for alert in alerts
+    ]
+    assert "private database path" not in str(stream)
+    write.assert_called_once()
+    assert complete.call_count == 2
