@@ -1,0 +1,7 @@
+{
+  "event_id": "demo-101",
+  "host": {"name": "workstation-17"},
+  "event": {
+    "message": "An unauthorized PowerShell script enumerated running processes on this host."
+  }
+}

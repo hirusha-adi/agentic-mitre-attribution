@@ -1,2 +1,121 @@
-# agentic-mitre-attribution
-A fully agentic MITRE attribution system for SIEM alerts.
+# Agentic MITRE attribution
+
+Enrich a single SOC alert with MITRE ATT&CK Enterprise techniques and sub-techniques. The agent searches MITRE's catalog by keyword, checks the evidence with a local language model, and adds a `mitre_attack` field to the original JSON object. It uses no embeddings, vector database, SIEM-specific schema or alert history.
+
+## Quick start
+
+Use Python 3.11+ and a running [Ollama](https://docs.ollama.com/api/openai-compatibility) server with `qwen3.5:9b` installed. From this checkout, run
+
+```sh
+ollama list
+uv sync
+uv run mitre-attribute examples/alert.json
+```
+
+The first run downloads MITRE's public Enterprise catalog. The CLI sends alert data only to the configured chat endpoint, which defaults to `http://127.0.0.1:11434/v1`. It never pulls model weights. For a pip installation, run `python -m pip install .` in a virtual environment and use `mitre-attribute` directly.
+
+To use the local coder model or read a stream of alerts, run
+
+```sh
+uv run mitre-attribute --model qwen2.5-coder:7b-instruct-q4_K_M examples/alert.json
+uv run mitre-attribute --jsonl examples/alerts.jsonl
+printf '%s\n' 'One failed login' | uv run mitre-attribute --text --no-description
+```
+
+With no file argument, the CLI reads one JSON object from stdin. `--text` wraps raw text in a `message` field. In `--jsonl` mode it processes each nonblank line independently, reports failed line numbers on stderr, continues with the remaining records, and exits nonzero if any failed. The input file is never modified. A pre-existing top-level `mitre_attack` field causes an error to prevent data loss.
+
+## Output
+
+For [the example alert](examples/alert.json), a typical added field looks like this.
+
+```json
+{
+  "mitre_attack": {
+    "description": "An unauthorized PowerShell script listed running processes on workstation-17.",
+    "techniques": [
+      {
+        "id": "T1059.001",
+        "name": "PowerShell",
+        "evidence": "PowerShell script",
+        "reason": "The alert identifies PowerShell as the script interpreter.",
+        "confidence": 0.98
+      },
+      {
+        "id": "T1057",
+        "name": "Process Discovery",
+        "evidence": "enumerated running processes",
+        "reason": "The script listed processes running on the host.",
+        "confidence": 0.96
+      }
+    ]
+  }
+}
+```
+
+Confidence is the model's assessment of the mapping on a 0–1 scale. It is uncalibrated and says nothing about alert severity. The model can miss or misinterpret behavior, even with a correct quote. Review the evidence before acting. Insufficient evidence produces `"techniques": []`. Invalid model responses fail explicitly after one correction attempt.
+
+## How attribution works
+
+1. The model extracts search phrases from the current alert and writes a short description unless `--no-description` is set.
+2. An in-memory keyword index ranks active techniques using their names, parent names, descriptions and term rarity. The agent interleaves results for different phrases. It can request new searches for missing behaviors for up to three rounds.
+3. A fresh model call compares the selected techniques and their immediate parent or child alternatives with the original alert. The generated summary is never used as evidence. The agent prefers the most specific supported technique, omits redundant parents, and keeps independent matches.
+4. Every call requests [structured JSON](https://docs.ollama.com/capabilities/structured-outputs) through `POST /v1/chat/completions`. The application checks types, allowed IDs, confidence bounds and literal evidence quotes. Names come from the catalog. Only catalog data and its search index are reused across alerts.
+
+## Configuration
+
+| Option | Default and behavior |
+| --- | --- |
+| `--model` or `MITRE_MODEL` | `qwen3.5:9b`. Any chat model served with JSON Schema support can be selected. |
+| `--base-url` or `MITRE_BASE_URL` | `http://127.0.0.1:11434/v1`. Changing this sends the complete alert to the configured server. |
+| `MITRE_API_KEY` | Optional bearer token for a compatible server. Local Ollama needs no key. |
+| `--reasoning-effort` | The default local 9B configuration uses `none` to keep structured responses within the request timeout. Use `high` to enable thinking. Other models and endpoints use their own defaults unless overridden. |
+| `--refresh` | Refresh the cached Enterprise catalog before processing. |
+| `--update-only` | Refresh, print the active technique count and exit without using the model. |
+| `--offline` | Read only the cached catalog. The configured model endpoint is still required. |
+| `--catalog PATH` | Use a specific local Enterprise STIX 2.0 JSON bundle, read-only. |
+
+[MITRE's Python library](https://github.com/mitre-attack/mitreattack-python) reads the [Enterprise ATT&CK STIX 2.0 bundle](https://github.com/mitre/cti/tree/master/enterprise-attack). By default, the loader refreshes the file when missing or over 24 hours old at startup. It validates a download before replacing `~/.cache/mitre-attribution/enterprise-attack.json` (or under `$XDG_CACHE_HOME`). If automatic refresh fails, it warns and uses a valid older copy when available. Explicit refresh failures return an error.
+
+## Python
+
+```python
+from mitre_attribution import Attributor, ChatModel, load_catalog
+
+agent = Attributor(load_catalog(), ChatModel())
+result = agent.enrich({"event": {"message": "One failed login"}})
+print(result["mitre_attack"])
+```
+
+Run `uv run pytest -q` for offline tests and `uv run ruff check` for lint checks.
+
+### Reusable technique functions
+
+Use `agent.tools` to explore the same catalog the agent uses. You can also call the functions directly without starting a model.
+
+```python
+from mitre_attribution import TechniqueTools, load_catalog
+
+tools = TechniqueTools(load_catalog())
+hits = tools.search(["PowerShell script execution", "process enumeration"])
+technique = tools.lookup("T1059.001")
+print(technique.name, technique.parent_id)  # PowerShell T1059
+proposals = tools.expand(["T1059.001", "T1057"])
+```
+
+- `search` accepts one phrase or a list. It returns up to 16 ranked candidates by default. Use `limit` to change the count.
+- `lookup` returns a full technique record with its canonical name, description and parent ID.
+- `expand` accepts one ID or a list. It keeps selected techniques first, adds each selected parent's immediate children or each selected child's parent, and removes duplicates. Both ID-based functions raise `KeyError` for unknown or inactive IDs.
+
+Search and expansion return JSON-ready dictionaries with `id`, `name` and `definition`. Names include parent context to distinguish identically named sub-techniques. Search excerpts use up to 240 characters and review excerpts use up to 800. The agent passes the model's keywords and selected IDs into these functions, so no provider-specific tool calling is required.
+
+## Check a local model
+
+The five synthetic records in [examples/alerts.jsonl](examples/alerts.jsonl) exercise distinct decisions. Run `uv run mitre-attribute --jsonl examples/alerts.jsonl` and compare each result with the expected mapping. Use a labeled sample from your own environment to estimate accuracy.
+
+| Line | Observation | Expected IDs |
+| --- | --- | --- |
+| 1 | Single failed login | None |
+| 2 | Local account created | `T1136.001` |
+| 3 | Existing local accounts enumerated | `T1087.001` |
+| 4 | Windows scheduled task created | `T1053.005` |
+| 5 | Routine health check with a misleading instruction in a note | None |
