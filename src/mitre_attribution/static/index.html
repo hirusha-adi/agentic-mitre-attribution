@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>MITRE Attribution</title>
+    <link rel="icon" href="/static/mark.svg" />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script type="module" src="/static/app.mjs"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><img src="/static/mark.svg" width="33" height="33" alt="" />MITRE Attribution</div>
+      <div class="tools">
+        <span id="connection" role="status"
+          ><span class="dot"></span><span id="connection-label">Connecting</span></span
+        >
+        <span class="rule"></span>
+        <button id="settings" aria-label="Settings" title="Settings">
+          <i data-icon="settings"></i><span>Settings</span>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="heading">
+        <canvas id="wave" aria-hidden="true"></canvas>
+        <div>
+          <h1 id="heading">Analyze alerts</h1>
+          <p>Map security alerts to MITRE ATT&amp;CK techniques.</p>
+        </div>
+      </section>
+
+      <section class="composer panel" aria-label="Alert input">
+        <div class="bar input-tools">
+          <h2><i data-icon="square-terminal"></i><label for="input">Alert input</label></h2>
+          <div class="tools">
+            <button
+              class="muted"
+              id="clear"
+              hidden
+              title="Clear input and results"
+              aria-label="Clear input and results"
+            >
+              <i data-icon="trash-2"></i>
+            </button>
+            <button id="example" aria-haspopup="true" aria-expanded="false">
+              <i data-icon="file-code-2"></i>Load example<i data-icon="chevron-down"></i>
+            </button>
+            <span class="rule"></span>
+            <button class="icon-btn" id="expand" aria-label="Expand editor" title="Expand editor">
+              <i data-icon="maximize-2"></i>
+            </button>
+          </div>
+        </div>
+        <div class="editor" id="editor">
+          <div id="gutter" aria-hidden="true">1</div>
+          <textarea
+            autocomplete="off"
+            id="input"
+            placeholder="Paste a single alert or a batch of alerts here…"
+            autocapitalize="off"
+            spellcheck="false"
+            wrap="off"
+            aria-describedby="input-error"
+          ></textarea>
+          <div id="drop">Drop an alert file here</div>
+        </div>
+        <div id="input-error" role="alert" hidden></div>
+        <div class="bar actions">
+          <div class="tools">
+            <button
+              id="upload"
+              class="upload"
+              title="Import a JSON, JSONL or text file"
+              aria-label="Import file"
+            >
+              <i data-icon="paperclip"></i>
+            </button>
+            <input
+              type="file"
+              id="file"
+              accept=".json,.jsonl,.ndjson,.txt,.log,text/plain,application/json"
+              hidden
+            />
+            <span class="rule"></span>
+            <button id="format" title="Input format" aria-haspopup="true" aria-expanded="false">
+              <i data-icon="braces"></i><span id="format-label">Auto-detect</span
+              ><i data-icon="chevron-down"></i>
+            </button>
+            <button id="model" title="Choose model" aria-haspopup="true" aria-expanded="false">
+              <i data-icon="box"></i><span id="model-label">Loading models…</span
+              ><i data-icon="chevron-down"></i>
+            </button>
+          </div>
+          <div class="tools submit-group">
+            <span id="alert-count"></span>
+            <button id="run" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter">
+              <i data-icon="play"></i><span>Run analysis</span>
+            </button>
+          </div>
+        </div>
+      </section>
+      <div class="output panel">
+        <div class="bar output-bar">
+          <div class="tabs" role="tablist" aria-label="Analysis output">
+            <button id="activity-tab" role="tab" aria-controls="activity" aria-selected="true">
+              <i data-icon="activity"></i>Agent activity
+            </button>
+            <button id="results-tab" role="tab" aria-controls="results" aria-selected="false" tabindex="-1">
+              <i data-icon="table-2"></i>Results<span class="count" id="result-count">0</span>
+            </button>
+          </div>
+          <div class="tools">
+            <span id="time"><i data-icon="clock-3"></i><span id="timer">00:00</span></span>
+            <span class="rule"></span>
+            <button class="icon-btn" id="copy" title="Copy activity" aria-label="Copy activity">
+              <i data-icon="copy"></i>
+            </button>
+            <button
+              class="icon-btn"
+              id="download"
+              title="Export results as JSON"
+              aria-label="Export results as JSON"
+              hidden
+            >
+              <i data-icon="download"></i>
+            </button>
+          </div>
+        </div>
+        <div class="run-summary" hidden>
+          <span id="run-label"></span><span id="progress-count"></span>
+          <progress id="progress" aria-label="Alerts processed"></progress>
+        </div>
+        <section id="activity" role="tabpanel" aria-labelledby="activity-tab">
+          <div role="log" aria-label="Agent progress"><ol id="log"></ol></div>
+        </section>
+        <section id="results" role="tabpanel" aria-labelledby="results-tab" hidden>
+          <div class="empty">
+            <i data-icon="table-2"></i>
+            <p>Run an analysis to see techniques for each alert.</p>
+          </div>
+          <div id="cards"></div>
+        </section>
+      </div>
+      <footer><i data-icon="lock-keyhole"></i><span id="privacy">Alerts stay in this session.</span></footer>
+    </main>
+
+    <div id="popup" hidden></div>
+    <div id="toast" role="status" hidden></div>
+
+    <dialog id="preferences" aria-labelledby="settings-title">
+      <form id="settings-form">
+        <div class="bar">
+          <h2 id="settings-title">Settings</h2>
+          <button type="button" class="icon-btn" id="close" aria-label="Close settings">
+            <i data-icon="x"></i>
+          </button>
+        </div>
+        <div class="fields">
+          <label
+            >API base URL<input
+              type="url"
+              name="base_url"
+              required
+              placeholder="http://127.0.0.1:11434/v1"
+              autocomplete="off"
+          /></label>
+          <p class="warning" id="remote-note" hidden>
+            Complete alerts will be sent to this external endpoint.
+          </p>
+          <label
+            >API key <span class="hint">Optional</span
+            ><input
+              type="password"
+              name="api_key"
+              placeholder="Not required by local Ollama"
+              autocomplete="new-password"
+          /></label>
+          <div class="model-field">
+            <label
+              >Model<input
+                name="model"
+                type="text"
+                required
+                list="model-names"
+                autocomplete="off"
+                placeholder="Model ID"
+            /></label>
+            <datalist id="model-names"></datalist>
+            <button
+              type="button"
+              id="discover"
+              title="Refresh model list"
+              aria-label="Refresh model list"
+              class="soft"
+            >
+              <i data-icon="rotate-cw"></i>
+            </button>
+          </div>
+          <p id="model-status" role="status" hidden></p>
+          <label
+            >Reasoning effort
+            <select name="reasoning_effort">
+              <option value="">Automatic</option>
+              <option value="none">None</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+            </select>
+          </label>
+          <label class="switch"
+            >Generate an alert description<input type="checkbox" name="include_description" role="switch"
+          /></label>
+          <div class="catalog-field">
+            <label
+              >Enterprise ATT&amp;CK catalog
+              <select name="catalog_mode">
+                <option value="auto">Automatic · refresh daily</option>
+                <option value="offline">Cached catalog only</option>
+                <option value="refresh">Refresh before every run</option>
+                <option value="file">Local STIX JSON file</option>
+              </select>
+            </label>
+            <button type="button" class="soft" id="refresh-catalog">Update now</button>
+          </div>
+          <label id="file-path" hidden
+            >Catalog path<input type="text" name="catalog_path" placeholder="/path/to/enterprise-attack.json"
+          /></label>
+          <p id="catalog-status" role="status" hidden></p>
+        </div>
+        <div class="bar dialog-footer">
+          <button id="reset" type="button">Reset defaults</button>
+          <button class="primary" type="submit">Save settings</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

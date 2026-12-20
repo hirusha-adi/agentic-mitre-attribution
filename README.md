@@ -9,14 +9,27 @@ Use Python 3.11+ and a running [Ollama](https://docs.ollama.com/api/openai-compa
 ```sh
 ollama list
 uv sync
-uv run mitre-attribute examples/alert.json
+uv run mitre-web
 ```
 
-The first run downloads MITRE's public Enterprise catalog. The CLI sends alert data only to the configured chat endpoint, which defaults to `http://127.0.0.1:11434/v1`. It never pulls model weights. For a pip installation, run `python -m pip install .` in a virtual environment and use `mitre-attribute` directly.
+Open [the local workspace](http://127.0.0.1:8741). The server binds to the loopback interface only. Use `uv run mitre-web --port 9000` to change the port.
+
+1. Paste an alert, drop a file into the editor, or choose **Load example**. Auto-detect accepts a JSON object, an array of objects, JSON Lines, or one multiline text alert. Choose **Text per line** to treat separate log lines as separate alerts.
+2. Choose a model and click **Run analysis** or press Ctrl/⌘ + Enter. **Agent activity** shows the current alert, extracted terms, search rounds, candidate counts and evidence checks. Stopping prevents further work once the server detects the disconnect. A model call already in progress may still finish.
+3. **Results** shows each alert as it finishes. Select **View evidence** for the original quote or **View input** for the complete alert. Technique IDs link to the official ATT&CK pages. Copy or download the enriched JSON before closing the page. A failed record has its own error and remaining alerts continue.
+
+**Settings** controls the model, API URL, optional API key, reasoning effort, alert description and catalog source. Refresh the model list after changing endpoints. The local file option expects a path on the computer running the server. **Update now** refreshes the public catalog cache.
+
+The app keeps alerts, results and browser settings in memory for the current page. Reloading resets the workspace. It sends complete alerts to the selected model endpoint, which defaults to `http://127.0.0.1:11434/v1`. Choose a trusted endpoint and local model for sensitive data. The first analysis downloads MITRE's public Enterprise catalog if needed. The web assets are bundled and require no JavaScript build or external CDN.
+
+## Command line
+
+The same attribution agent works without the browser. For a pip installation, run `python -m pip install .` in a virtual environment and use `mitre-attribute` or `mitre-web` directly.
 
 To use the local coder model or read a stream of alerts, run
 
 ```sh
+uv run mitre-attribute examples/alert.json
 uv run mitre-attribute --model qwen2.5-coder:7b-instruct-q4_K_M examples/alert.json
 uv run mitre-attribute --jsonl examples/alerts.jsonl
 printf '%s\n' 'One failed login' | uv run mitre-attribute --text --no-description
@@ -86,7 +99,7 @@ result = agent.enrich({"event": {"message": "One failed login"}})
 print(result["mitre_attack"])
 ```
 
-Run `uv run pytest -q` for offline tests and `uv run ruff check` for lint checks.
+Run `uv run pytest -q` for offline Python tests, `node --test tests/parse.test.mjs` for browser input parsing, and `uv run ruff check` for lint checks. Node is only needed for the JavaScript tests.
 
 ### Reusable technique functions
 

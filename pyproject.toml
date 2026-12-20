@@ -5,6 +5,7 @@ description = "Stateless MITRE ATT&CK technique attribution for SOC alerts using
 readme = "README.md"
 requires-python = ">=3.11,<4"
 dependencies = [
+    "flask>=3.1,<4",
     "mitreattack-python>=6.2,<7",
     "pydantic>=2.10,<3",
     "requests>=2.32,<3",
@@ -12,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 mitre-attribute = "mitre_attribution.cli:main"
+mitre-web = "mitre_attribution.web:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.12"]
