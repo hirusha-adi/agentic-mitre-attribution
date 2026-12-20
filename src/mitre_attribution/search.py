@@ -49,7 +49,7 @@ class TechniqueSearch:
             counts.update(document)
         self.weights = {word: math.log(1 + len(catalog) / n) for word, n in counts.items()}
 
-    def _rank(self, query: str) -> list[str]:
+    def _rank(self, query: str, limit: int) -> list[str]:
         terms = _terms(query)
         scores = {}
         for tid, document in self.documents.items():
@@ -65,10 +65,10 @@ class TechniqueSearch:
                 if name and name <= terms:
                     score *= 2
                 scores[tid] = score
-        return sorted(scores, key=lambda tid: (-scores[tid], tid))[:5]
+        return sorted(scores, key=lambda tid: (-scores[tid], tid))[:limit]
 
     def search(self, queries: list[str], limit: int = 16) -> list[str]:
         # Interleave separate behaviors so one common phrase cannot fill the whole shortlist.
-        ranked = [self._rank(query) for query in queries]
+        ranked = [self._rank(query, limit) for query in queries]
         merged = (tid for row in zip_longest(*ranked) for tid in row if tid)
         return list(dict.fromkeys(merged))[:limit]

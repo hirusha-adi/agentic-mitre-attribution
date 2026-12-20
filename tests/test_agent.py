@@ -38,10 +38,10 @@ PROCESSES = {
 }
 
 
-def scripted(*responses):
+def scripted(*responses, target=5):
     model = Mock(spec=ChatModel)
     model.complete.side_effect = [json.dumps(r) for r in responses]
-    return Attributor(CATALOG, model)
+    return Attributor(CATALOG, model, technique_target=target)
 
 
 def test_search_differentiates_parents_and_interleaves_behaviors():
@@ -77,15 +77,58 @@ def test_agent_searches_again_and_reviews_all_evidence():
     }
     first, second, review = agent.model.complete.call_args_list[1:]
     assert first.args[1]["results"] == agent.tools.search(PLAN["keywords"])
-    assert review.args[1]["proposals"] == agent.tools.expand(["T1059.001", "T1057"])
+    proposals = review.args[1]["proposals"]
+    expanded = agent.tools.expand(["T1059.001", "T1057"])
+    assert proposals[: len(expanded)] == expanded
+    assert proposals[len(expanded) :] == [
+        hit for hit in second.args[1]["results"] if hit["id"] not in {t["id"] for t in expanded}
+    ]
     assert "T1057" not in first.args[2]["properties"]["selected_ids"]["items"]["enum"]
     assert "T1057" in second.args[2]["properties"]["selected_ids"]["items"]["enum"]
-    assert set(review.args[2]["$defs"]["Match"]["properties"]["id"]["enum"]) == {
-        "T1059",
-        "T1059.001",
-        "T1057",
-    }
+    assert review.args[2]["$defs"]["Match"]["properties"]["id"]["enum"] == [
+        t["id"] for t in proposals
+    ]
     assert "description" not in review.args[1]  # The model's summary isn't evidence.
+
+
+def test_ranked_review_reaches_beyond_two_and_keeps_more_than_five():
+    catalog = {
+        f"T40{i:02}": Technique(f"T40{i:02}", f"Activity {i}", "Inventory activity.")
+        for i in range(8)
+    }
+    matches = [
+        {"id": tid, "confidence": score, "evidence": "inventory", "reason": "Inventory activity."}
+        for tid, score in zip(catalog, [0.2, 0.6, 0.1, 0.89, 0.95, 0.35])
+    ]
+    model = Mock(spec=ChatModel)
+    model.complete.side_effect = [
+        '{"keywords":["inventory"]}',
+        '{"selected_ids":["T4000","T4001"],"more_keywords":[]}',
+        json.dumps({"techniques": [*matches, dict(matches[4], confidence=0.01)]}),
+    ]
+    items = Attributor(catalog, model).enrich(
+        {"message": "An inventory was requested."}, include_description=False
+    )["mitre_attack"]["techniques"]
+    assert [item["confidence"] for item in items] == [0.95, 0.89, 0.6, 0.35, 0.2, 0.1]
+    assert len({item["id"] for item in items}) == 6
+    assert "top 5" in model.complete.call_args.args[0]
+
+
+def test_strict_review_skips_alternatives_and_custom_target_is_requested():
+    for target in (0, 10):
+        agent = scripted(
+            PLAN,
+            {"selected_ids": ["T1059.001"], "more_keywords": []},
+            {"techniques": [POWERSHELL]},
+            target=target,
+        )
+        assert len(agent.enrich(ALERT)["mitre_attack"]["techniques"]) == 1
+        prompt, data, _ = agent.model.complete.call_args.args
+        if target:
+            assert "top 10" in prompt
+        else:
+            assert data["proposals"] == agent.tools.expand(["T1059.001"])
+            assert "top 5" not in prompt
 
 
 def test_parent_selection_can_be_refined():
@@ -96,6 +139,16 @@ def test_parent_selection_can_be_refined():
     )
     result = agent.enrich(ALERT, include_description=False)
     assert result["mitre_attack"] == {"techniques": [{**POWERSHELL, "name": "PowerShell"}]}
+
+
+def test_uncertain_child_does_not_displace_stronger_parent():
+    agent = scripted(
+        PLAN,
+        {"selected_ids": ["T1059.001"], "more_keywords": []},
+        {"techniques": [dict(POWERSHELL, confidence=0.2), dict(POWERSHELL, id="T1059")]},
+    )
+    matches = agent.enrich(ALERT)["mitre_attack"]["techniques"]
+    assert [m["id"] for m in matches] == ["T1059"]
 
 
 def test_abstention_and_isolation_between_alerts():

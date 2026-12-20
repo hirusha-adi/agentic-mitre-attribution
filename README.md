@@ -73,13 +73,15 @@ For [the example alert](examples/alert.json), a typical added field looks like t
 }
 ```
 
-Confidence is the model's assessment of the mapping on a 0–1 scale. It is uncalibrated and says nothing about alert severity. The model can miss or misinterpret behavior, even with a correct quote. Review the evidence before acting. Insufficient evidence produces `"techniques": []`. Invalid model responses fail explicitly after one correction attempt.
+The agent aims for **five or more techniques** per alert, ordered by confidence. It includes lower-confidence alternatives when there is a specific clue to cite. A sparse alert can yield fewer matches or `"techniques": []`. A detailed one can yield more than five. Each ID appears once and keeps its strongest score.
+
+Confidence is the model's assessment of the mapping on a 0–1 scale. It is uncalibrated and says nothing about alert severity. The model can miss or misinterpret behavior, even with a correct quote. Review the evidence before acting. Invalid model responses fail explicitly after one correction attempt.
 
 ## How attribution works
 
 1. The model extracts search phrases from the current alert and writes a short description unless `--no-description` is set.
 2. An in-memory keyword index ranks active techniques using their names, parent names, descriptions and term rarity. The agent interleaves results for different phrases. It can request new searches for missing behaviors for up to three rounds.
-3. A fresh model call compares the selected techniques and their immediate parent or child alternatives with the original alert. The generated summary is never used as evidence. The agent prefers the most specific supported technique, omits redundant parents, and keeps independent matches.
+3. A fresh model call compares the selected techniques and their immediate parent or child alternatives with the original alert. Ranked review also considers additional search hits up to twice the target, so the first shortlist can miss a behavior without excluding it from review. The generated summary is never used as evidence. For overlapping parent and child matches, stronger support wins and ties favor the child.
 4. Every call requests [structured JSON](https://docs.ollama.com/capabilities/structured-outputs) through `POST /v1/chat/completions`. The application checks types, allowed IDs, confidence bounds and literal evidence quotes. Names come from the catalog. Only catalog data and its search index are reused across alerts.
 
 ## Configuration
@@ -87,6 +89,7 @@ Confidence is the model's assessment of the mapping on a 0–1 scale. It is unca
 | Option | Default and behavior |
 | --- | --- |
 | `--model` or `MITRE_MODEL` | `qwen3.5:9b`. Any chat model served with JSON Schema support can be selected. |
+| `--technique-target N` | Defaults to 5. Choose 1–20 to adjust the target or 0 for strict review without a count target. In Python use `Attributor(catalog, model, technique_target=N)`. |
 | `--base-url` or `MITRE_BASE_URL` | `http://127.0.0.1:11434/v1`. Changing this sends the complete alert to the configured server. |
 | `MITRE_API_KEY` | Optional bearer token for a compatible server. Local Ollama needs no key. |
 | `--reasoning-effort` | The default local 9B configuration uses `none` to keep structured responses within the request timeout. Use `high` to enable thinking. Other models and endpoints use their own defaults unless overridden. |

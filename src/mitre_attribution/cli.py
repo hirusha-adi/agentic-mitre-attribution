@@ -7,7 +7,7 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 
-from .agent import Attributor
+from .agent import DEFAULT_TARGET, MAX_TARGET, Attributor
 from .catalog import load_catalog
 from .llm import DEFAULT_BASE_URL, DEFAULT_MODEL, ChatModel
 
@@ -19,6 +19,14 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     inputs.add_argument("--jsonl", action="store_true", help="read one JSON object per line")
     inputs.add_argument("--text", action="store_true", help="wrap plain text in a message field")
     parser.add_argument("--no-description", action="store_true", help="omit the alert summary")
+    parser.add_argument(
+        "--technique-target",
+        type=int,
+        default=DEFAULT_TARGET,
+        choices=range(MAX_TARGET + 1),
+        metavar="N",
+        help=f"aim for N or more supported techniques (0 for strict review, default {DEFAULT_TARGET})",
+    )
     parser.add_argument("--model", default=os.getenv("MITRE_MODEL", DEFAULT_MODEL), help="model ID")
     parser.add_argument(
         "--reasoning-effort", help="override reasoning level (none for local qwen3.5:9b)"
@@ -63,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
             api_key=os.getenv("MITRE_API_KEY") or None,
             reasoning_effort=args.reasoning_effort,
         )
-        agent = Attributor(catalog, model)
+        agent = Attributor(catalog, model, technique_target=args.technique_target)
         status = 0
         with (
             nullcontext(sys.stdin) if args.file == "-" else open(args.file, encoding="utf-8") as src

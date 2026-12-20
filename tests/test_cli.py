@@ -37,6 +37,14 @@ def test_single_alert(monkeypatch, agent, capsys):
     assert not output.err
 
 
+def test_technique_target(monkeypatch, agent):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+    assert cli.main(["--technique-target", "10"]) == 0
+    assert cli.Attributor.call_args.kwargs["technique_target"] == 10
+    with pytest.raises(SystemExit):
+        cli.main(["--technique-target", "-1"])
+
+
 def test_text_file_and_options(tmp_path, monkeypatch, agent):
     path = tmp_path / "alert.txt"
     path.write_text("first line\nsecond line\n", encoding="utf-8")
