@@ -4,6 +4,9 @@
 
 This project explores agentic retrieval-augmented generation (RAG) for SOC alerts. A local model translates vendor-specific events into search phrases, reads matching MITRE ATT&CK Enterprise definitions and decides when to search again. Retrieval uses an in-memory keyword index and ATT&CK's parent–child relationships. It requires no embedding model or vector database.
 
+> [!WARNING]
+> **The results so far are pretty shit.** On [ten Splunk alerts](benchmark.md#overall-results), the best exact-ID F1 was **32.7%** for DeepSeek V4.1 Flash. Qwen3.5 9B scored **20.0%** and Qwen2.5 Coder 7B scored **4.8%**. Treat the suggested tags as leads for an analyst to check. I wouldn’t trust them for automatic production tagging.
+
 [Splunk benchmark](benchmark.md) · [Retrieval experiment](#retrieval-experiment) · [Evaluation plan](#evaluation-plan) · [Quick start](#quick-start) · [Architecture](#architecture)
 
 ## Agentic RAG workflow
