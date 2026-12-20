@@ -779,25 +779,30 @@ dialog {
 #popup {
   position: fixed;
   z-index: 10;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: max-content;
-  min-width: 220px;
-  max-width: min(390px, calc(100vw - 24px));
-  max-height: min(370px, 48dvh);
+  min-width: min(180px, 100vw - 24px);
+  max-width: min(360px, 100vw - 24px);
+  max-height: min(370px, 48dvh, var(--room));
   overflow: auto;
-  padding: 6px;
-  border-radius: 15px;
+  padding: 5px;
+  border-radius: 13px;
 }
 #popup button {
-  justify-content: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+  padding: 8px 10px;
   font-size: 13px;
   text-align: left;
 }
+/* Reserve the checkmark column on every row so changing the selection never resizes the menu. */
+#popup:has(.chosen) button {
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+}
 #popup button span {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -812,7 +817,7 @@ dialog {
 }
 #popup small {
   color: var(--muted);
-  margin: 6px 11px;
+  margin: 4px 10px;
   display: block;
   font-size: 12px;
 }

@@ -60,6 +60,7 @@ export function menu(button, title, options, choose) {
   popup.replaceChildren(el("small", title));
   for (const { value, label, glyph, checked, separate } of options) {
     const item = el("button");
+    item.title = label;
     item.append(icon(glyph), el("span", label));
     if (checked) {
       item.append(icon("check"));
@@ -75,9 +76,16 @@ export function menu(button, title, options, choose) {
   }
   popup.hidden = false;
   const rect = button.getBoundingClientRect();
-  const below = rect.bottom + popup.offsetHeight < innerHeight - 12 || rect.top < popup.offsetHeight;
-  popup.style.left = Math.max(12, Math.min(rect.left, innerWidth - 12 - popup.offsetWidth)) + "px";
-  popup.style.top = (below ? rect.bottom + 6 : rect.top - popup.offsetHeight - 6) + "px";
+  const edge = 12,
+    gap = 6;
+  const above = rect.top - gap - edge;
+  const below = innerHeight - rect.bottom - gap - edge;
+  popup.style.setProperty("--room", Math.max(above, below) + "px");
+  const { width, height } = popup.getBoundingClientRect();
+  const left = Math.min(rect.left, document.documentElement.clientWidth - edge - width);
+  popup.style.left = Math.max(edge, left) + "px";
+  popup.style.top = (height <= below ? rect.bottom + gap : rect.top - gap - height) + "px";
+  popup.scrollTop = 0;
   popup.querySelector("button").focus({ preventScroll: true });
 }
 document.addEventListener("pointerdown", (e) => {
