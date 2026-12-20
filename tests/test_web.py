@@ -129,6 +129,81 @@ def test_actual_agent_events_and_settings(client):
     assert "secret" not in str(stream)
 
 
+@pytest.mark.parametrize("stream_model", [True, False])
+def test_model_deltas_belong_to_each_attempt_and_alert(client, monkeypatch, stream_model):
+    attempts = [
+        (0, "analyze", '{"keywords": ["process discovery"]}'),
+        (0, "select", '{"selected_ids": ["T9999"], "more_keywords": []}'),
+        (0, "retry", '{"selected_ids": ["T1057"], "more_keywords": []}'),
+        (0, "verify", '{"techniques": []}'),
+        (1, "analyze", '{"keywords": []}'),
+    ]
+    replies = iter(attempts)
+    note = "  Checking evidence…\n" * 10
+
+    def complete(self, system, data, schema):
+        _, _, reply = next(replies)
+        if self.on_delta:
+            self.on_delta("reasoning", note)
+            self.on_delta("content", reply[:3])
+            self.on_delta("content", reply[3:])
+        return reply
+
+    monkeypatch.setattr(web.ChatModel, "complete", complete)
+    alerts = [{"message": "list processes"}, {"message": "routine check"}]
+    settings = {"include_description": False, "stream_model": stream_model}
+    stream = events(client.post("/api/analyze", json={"alerts": alerts, "settings": settings}))
+    deltas = []
+    stage = None
+    for event in stream:
+        if event["type"] == "progress":
+            stage = event["stage"]
+        elif event["type"] == "model_delta":
+            deltas.append((event["index"], stage, event["channel"], event["text"]))
+
+    expected = []
+    if stream_model:
+        for index, stage, reply in attempts:
+            expected.extend(
+                [
+                    (index, stage, "reasoning", note),
+                    (index, stage, "content", reply[:3]),
+                    (index, stage, "content", reply[3:]),
+                ]
+            )
+    assert deltas == expected
+    assert [e["result"] for e in stream if e["type"] == "result"] == [
+        {**alert, "mitre_attack": {"techniques": []}} for alert in alerts
+    ]
+
+
+def test_disconnect_stops_model_during_live_response(client, monkeypatch):
+    release, cancelled = Event(), Event()
+
+    def paused(self, system, data, schema):
+        self.on_delta("content", '{"keywords":')
+        assert release.wait(3)
+        try:
+            self.on_delta("content", "[]}")
+        except web._Disconnected:
+            cancelled.set()
+            raise
+        return '{"keywords":[]}'
+
+    monkeypatch.setattr(web.ChatModel, "complete", paused)
+    response = client.post(
+        "/api/analyze", json={"alerts": [{}], "settings": {"stream_model": True}}, buffered=False
+    )
+    try:
+        lines = (json.loads(line) for line in response.response if line.strip())
+        delta = next(event for event in lines if event["type"] == "model_delta")
+        assert delta["text"] == '{"keywords":'
+    finally:
+        response.close()
+        release.set()
+    assert cancelled.wait(3)
+
+
 def test_per_alert_error_does_not_stop_following_alerts(client):
     post = web.requests.post
     reply = Mock()
@@ -184,6 +259,7 @@ def test_invalid_settings_and_untrusted_requests_do_not_launch_work(client):
         {"model": ""},
         {"catalog_mode": "file"},
         {"include_description": 1},
+        {"stream_model": "false"},
     ):
         res = client.post("/api/analyze", json={"alerts": [{}], "settings": settings})
         assert res.status_code == 400 and b"secret" not in res.data
@@ -221,6 +297,8 @@ def test_first_event_precedes_catalog_load_and_disconnect_stops_analysis(client,
 def test_local_web_entry_and_assets(client):
     page = client.get("/")
     assert page.status_code == 200
+    assert b"<title>Agentic MITRE Attribution</title>" in page.data
+    assert b'name="stream_model"' in page.data
     assert b'id="input"' in page.data and b'id="activity"' in page.data
     assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
     for name in (

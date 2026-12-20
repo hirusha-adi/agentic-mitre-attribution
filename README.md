@@ -1,4 +1,4 @@
-# Agentic MITRE attribution
+# Agentic MITRE Attribution
 
 Enrich a single SOC alert with MITRE ATT&CK Enterprise techniques and sub-techniques. The agent searches MITRE's catalog by keyword, checks the evidence with a local language model, and adds a `mitre_attack` field to the original JSON object. It uses no embeddings, vector database, SIEM-specific schema or alert history.
 
@@ -18,9 +18,17 @@ Open [the local workspace](http://127.0.0.1:8741). The server binds to the loopb
 2. Choose a model and click **Run analysis** or press Ctrl/⌘ + Enter. **Agent activity** shows the current alert, extracted terms, search rounds, candidate counts and evidence checks. Stopping prevents further work once the server detects the disconnect. A model call already in progress may still finish.
 3. **Results** shows each alert as it finishes. Select **View evidence** for the original quote or **View input** for the complete alert. Technique IDs link to the official ATT&CK pages. Copy or download the enriched JSON before closing the page. A failed record has its own error and remaining alerts continue.
 
-**Settings** controls the model, API URL, optional API key, reasoning effort, alert description and catalog source. Refresh the model list after changing endpoints. The local file option expects a path on the computer running the server. **Update now** refreshes the public catalog cache.
+**Settings** controls the model, API URL, optional API key, reasoning effort, streaming, alert description and catalog source. Refresh the model list after changing endpoints. The local file option expects a path on the computer running the server. **Update now** refreshes the public catalog cache.
 
 The app keeps alerts, results and browser settings in memory for the current page. Reloading resets the workspace. It sends complete alerts to the selected model endpoint, which defaults to `http://127.0.0.1:11434/v1`. Choose a trusted endpoint and local model for sensitive data. The first analysis downloads MITRE's public Enterprise catalog if needed. The web assets are bundled and require no JavaScript build or external CDN.
+
+### Inspect a model call
+
+**Agent activity** streams the model's draft JSON under each analysis, comparison, verification and retry. Expand or collapse a section to inspect it, or use the double chevron in the toolbar to toggle all sections. Scroll up to pause automatic scrolling. Copying activity includes the model output, even from collapsed sections. **Results** and its JSON export contain only the final records.
+
+For local `qwen3.5:9b`, choose **Settings → Reasoning effort → Low** or higher to see **Model reasoning**. Automatic keeps thinking off on this model because it can add several minutes per call. The reasoning section appears only when the endpoint returns a separate `reasoning` or `reasoning_content` field. These messages never enter attribution or evidence validation.
+
+The browser enables **Stream model output in Agent activity** by default. Servers that ignore the streaming request show each reply in one update. Turn this setting off for a server that rejects streaming or to see only progress events. Direct `/api/analyze` clients can opt in with `settings.stream_model: true` to receive `model_delta` events containing the alert index, channel and text between progress events.
 
 ## Command line
 

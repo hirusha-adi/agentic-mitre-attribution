@@ -4,14 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>MITRE Attribution</title>
+    <title>Agentic MITRE Attribution</title>
     <link rel="icon" href="/static/mark.svg" />
     <link rel="stylesheet" href="/static/style.css" />
     <script type="module" src="/static/app.mjs"></script>
   </head>
   <body>
     <header class="topbar">
-      <div class="brand"><img src="/static/mark.svg" width="33" height="33" alt="" />MITRE Attribution</div>
+      <div class="brand">
+        <img src="/static/mark.svg" width="33" height="33" alt="" />Agentic MITRE Attribution
+      </div>
       <div class="tools">
         <span id="connection" role="status"
           ><span class="dot"></span><span id="connection-label">Connecting</span></span
@@ -115,6 +117,15 @@
           <div class="tools">
             <span id="time"><i data-icon="clock-3"></i><span id="timer">00:00</span></span>
             <span class="rule"></span>
+            <button
+              class="icon-btn"
+              id="toggle-output"
+              hidden
+              aria-controls="log"
+              aria-label="Collapse all model output"
+            >
+              <i data-icon="chevrons-down-up"></i>
+            </button>
             <button class="icon-btn" id="copy" title="Copy activity" aria-label="Copy activity">
               <i data-icon="copy"></i>
             </button>
@@ -202,7 +213,7 @@
           <p id="model-status" role="status" hidden></p>
           <label
             >Reasoning effort
-            <select name="reasoning_effort">
+            <select name="reasoning_effort" aria-describedby="reasoning-hint">
               <option value="">Automatic</option>
               <option value="none">None</option>
               <option value="minimal">Minimal</option>
@@ -212,6 +223,13 @@
               <option value="xhigh">Extra high</option>
             </select>
           </label>
+          <p id="reasoning-hint">
+            Automatic turns thinking off for the default local 9B model. Choose Low or higher to see reasoning
+            when the model provides it. This can take several minutes.
+          </p>
+          <label class="switch"
+            >Stream model output in Agent activity<input type="checkbox" name="stream_model" role="switch"
+          /></label>
           <label class="switch"
             >Generate an alert description<input type="checkbox" name="include_description" role="switch"
           /></label>

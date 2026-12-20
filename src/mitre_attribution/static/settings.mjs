@@ -7,6 +7,7 @@ const defaults = {
   base_url: "http://127.0.0.1:11434/v1",
   model: "qwen3.5:9b",
   include_description: true,
+  stream_model: true,
   reasoning_effort: "",
   api_key: "",
   catalog_mode: "auto",
@@ -157,6 +158,7 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   const next = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, v.trim()]));
   next.include_description = field.include_description.checked;
+  next.stream_model = field.stream_model.checked;
   next.base_url = next.base_url.replace(/\/+$/, "");
   if (!next.model || (next.catalog_mode === "file" && !next.catalog_path)) {
     return status("#model-status", "Enter a model and any required catalog path.");

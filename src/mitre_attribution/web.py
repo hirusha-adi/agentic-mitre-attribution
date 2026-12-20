@@ -35,6 +35,7 @@ class Settings(BaseModel):
     api_key: str | None = Field(default=None, repr=False)
     reasoning_effort: str | None = None
     include_description: bool = True
+    stream_model: bool = False
     catalog_mode: Literal["auto", "offline", "refresh", "file"] = "auto"
     catalog_path: str | None = None
 
@@ -90,10 +91,17 @@ def _stream(alerts: list, settings: Settings) -> Iterator[str]:
         def error(detail: str):
             events.put({"type": "error", "index": index, "detail": detail})
 
-        def progress(stage: str, detail: str):
+        def emit(kind: str, **fields: str):
             if disconnected.is_set():
                 raise _Disconnected
-            events.put({"type": "progress", "index": index, "stage": stage, "detail": detail})
+            events.put({"type": kind, "index": index, **fields})
+
+        def progress(stage: str, detail: str):
+            emit("progress", stage=stage, detail=detail)
+
+        def model_delta(channel: str, text: str):
+            # The preceding progress event identifies the call, including correction attempts.
+            emit("model_delta", channel=channel, text=text)
 
         try:
             mode = settings.catalog_mode
@@ -114,6 +122,7 @@ def _stream(alerts: list, settings: Settings) -> Iterator[str]:
                 base_url=settings.base_url,
                 api_key=settings.key,
                 reasoning_effort=settings.reasoning_effort or None,
+                on_delta=model_delta if settings.stream_model else None,
             )
             agent = Attributor(catalog, model, progress=progress)
             for index, alert in enumerate(alerts):

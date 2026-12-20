@@ -498,6 +498,9 @@ textarea::placeholder {
   overflow: auto;
   overscroll-behavior: contain;
 }
+#log:has(.model-output) {
+  max-height: clamp(255px, 50dvh, 580px);
+}
 #log li {
   display: flex;
   gap: 10px;
@@ -535,11 +538,12 @@ textarea::placeholder {
   align-self: center;
 }
 #log .ready svg,
-#log .current svg,
+#log .current > svg,
 #log .current .title {
   color: var(--lightblue);
 }
-#log .ready .detail:after {
+#log .ready .detail:after,
+.model-output.live pre::after {
   content: "";
   display: inline-block;
   background: var(--blue);
@@ -558,7 +562,7 @@ textarea::placeholder {
 .error {
   color: var(--red);
 }
-#log .current svg,
+#log .current > svg,
 .spin {
   animation: spin 1.4s linear infinite;
 }
@@ -566,6 +570,64 @@ textarea::placeholder {
   margin-top: 8px;
   padding-top: 13px;
   border-top: 1px solid var(--line);
+}
+#log li:has(.model-output) {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.model-output {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  padding-left: 27px;
+}
+.model-output summary {
+  position: sticky;
+  top: 0;
+  background: #17181b;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  font-weight: 520;
+  padding: 3px 0;
+  list-style: none;
+}
+.model-output summary::-webkit-details-marker {
+  display: none;
+}
+.model-output summary:hover,
+.model-output[open] summary {
+  color: var(--body);
+}
+.model-output:not([open]) svg {
+  transform: rotate(-90deg);
+}
+.model-output small {
+  font-size: 11px;
+  font-weight: 500;
+  color: #ffba77;
+}
+.model-output.live small {
+  color: var(--lightblue);
+}
+.model-output pre {
+  color: var(--body);
+  margin: 5px 0 4px;
+  padding: 12px 16px;
+  background: #121316;
+  border-radius: 0 9px 9px 0;
+  border-left: 2px solid #42454e;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12.5px/1.7 var(--mono);
+}
+.model-output.reasoning pre {
+  font: inherit;
+  line-height: 1.75;
+}
+.model-output.live pre {
+  border-left-color: var(--blue);
 }
 @keyframes blink {
   50% {
@@ -1109,6 +1171,13 @@ select,
   #log time {
     display: none;
   }
+  .model-output {
+    padding-left: 0;
+  }
+  .model-output pre {
+    padding: 10px;
+    font-size: 12px;
+  }
   .input-tools .tools {
     gap: 4px;
   }
@@ -1258,7 +1327,7 @@ select,
   .tabs [data-icon="table-2"] {
     display: none;
   }
-  .tools:has(#download:not([hidden])) #time {
+  .tools:has(#download:not([hidden]), #toggle-output:not([hidden])) #time {
     display: none;
   }
   .output-bar .icon-btn {
@@ -1286,12 +1355,21 @@ select,
     inset: 10px !important;
   }
 }
+@media (max-width: 420px) {
+  #connection-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .topbar .tools {
+    gap: 10px;
+  }
+}
 @media (max-width: 390px) {
   .brand {
     font-size: 15px;
-  }
-  #connection-label {
-    max-width: 64px;
   }
   .tabs svg {
     display: none;

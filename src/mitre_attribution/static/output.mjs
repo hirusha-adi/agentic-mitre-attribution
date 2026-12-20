@@ -1,4 +1,5 @@
 import { $, el, icon, toast } from "./ui.mjs";
+import { readJSON } from "./parse.mjs";
 
 const stages = {
   connect: ["plug", "Connect"],
@@ -19,43 +20,124 @@ const stages = {
   stopped: ["circle-x", "Stopped"],
 };
 const log = $("#log");
+const toggleOutput = $("#toggle-output");
 const records = [];
 let elapsed, startTime, lastRow;
+let expandOutput = true;
 let active = false;
 let hasRun = false;
 let failed = 0;
 let total = 0;
 let globalError = false;
 
-function settle() {
-  if (lastRow) {
-    lastRow.classList.remove("current");
-    lastRow.firstChild.replaceWith(icon(stages[lastRow.dataset.stage][0]));
-    lastRow = null;
+const following = () => log.scrollHeight - log.clientHeight - log.scrollTop < 32;
+function updateLog(change) {
+  const follow = following();
+  const bottom = log.getBoundingClientRect().bottom;
+  change();
+  if (!follow || $("#activity").hidden) return;
+  log.scrollTop = log.scrollHeight;
+  if (active && bottom <= innerHeight + 32 && log.getBoundingClientRect().bottom > innerHeight) {
+    log.scrollIntoView({ block: "nearest" });
   }
 }
+function outputControls() {
+  const results = !$("#results").hidden;
+  const hasOutput = !!log.querySelector("details");
+  const collapse = !!log.querySelector("details[open]");
+  toggleOutput.hidden = results || !hasOutput;
+  toggleOutput.title = (collapse ? "Collapse" : "Expand") + " all model output";
+  toggleOutput.setAttribute("aria-label", toggleOutput.title);
+  const glyph = collapse ? "chevrons-down-up" : "chevrons-up-down";
+  if (toggleOutput.firstElementChild.dataset.icon !== glyph) toggleOutput.replaceChildren(icon(glyph));
+  $("#copy").title = results
+    ? "Copy results as JSON"
+    : hasOutput
+      ? "Copy activity including model output"
+      : "Copy activity";
+  $("#copy").setAttribute("aria-label", $("#copy").title);
+}
+toggleOutput.onclick = () => {
+  expandOutput = !log.querySelector("details[open]");
+  updateLog(() => {
+    for (const panel of log.querySelectorAll("details")) panel.open = expandOutput;
+  });
+  outputControls();
+};
+
+// Each request follows its own progress row, including retries. Append text literally,
+// keeping provider reasoning separate from the JSON the agent validates.
+function modelDelta(channel, text) {
+  if (!lastRow || !["reasoning", "content"].includes(channel)) return;
+  updateLog(() => {
+    let panel = lastRow.querySelector("details." + channel);
+    if (!panel) {
+      panel = el("details", "", "model-output " + channel);
+      panel.open = expandOutput;
+      panel.ontoggle = outputControls;
+      const summary = el("summary");
+      const label = channel === "reasoning" ? "Model reasoning" : "Model response";
+      summary.append(icon("chevron-down"), label, el("small"));
+      const body = el("pre");
+      body.setAttribute("aria-live", "off");
+      body.append(document.createTextNode(""));
+      panel.append(summary, body);
+      lastRow.append(panel);
+      outputControls();
+    }
+    if (!panel.classList.contains("live")) {
+      const previous = lastRow.querySelector(".live");
+      if (previous) {
+        previous.classList.remove("live");
+        previous.querySelector("small").textContent = "";
+      }
+      panel.classList.add("live");
+      panel.querySelector("small").textContent = "Streaming";
+    }
+    panel.querySelector("pre").firstChild.appendData(text);
+  });
+}
+function settle(nextStage) {
+  if (!lastRow) return;
+  lastRow.classList.remove("current");
+  lastRow.firstChild.replaceWith(icon(stages[lastRow.dataset.stage][0]));
+  for (const panel of lastRow.querySelectorAll("details")) {
+    panel.classList.remove("live");
+    const status = panel.querySelector("small");
+    status.textContent = "";
+    if (["error", "stopped"].includes(nextStage)) status.textContent = "Interrupted";
+    if (nextStage === "retry") status.textContent = "Rejected";
+    if (panel.classList.contains("content")) {
+      const body = panel.querySelector("pre");
+      try {
+        body.textContent = JSON.stringify(readJSON(body.textContent), null, 2);
+      } catch {
+        // Keep malformed or interrupted replies available for inspection.
+      }
+    }
+  }
+  lastRow = null;
+}
 export function line(stage, detail) {
-  settle();
   const [glyph, label] = stages[stage];
   const row = el("li", "", stage);
   row.dataset.stage = stage;
   const clock = new Date().toTimeString().slice(0, 8);
   row.append(icon(glyph), el("span", label, "title"), el("span", detail, "detail"), el("time", clock));
-  if (active && ["catalog", "analyze", "select", "verify", "retry"].includes(stage)) {
-    row.classList.add("current");
-    row.firstChild.replaceWith(icon("loader-circle"));
-    lastRow = row;
-  }
-  const follow = log.scrollHeight - log.clientHeight - log.scrollTop < 48;
-  const inView = log.getBoundingClientRect().bottom <= innerHeight + 32;
-  log.append(row);
-  if (follow) log.scrollTop = log.scrollHeight;
-  if (active && follow && inView && !$("#activity").hidden) {
-    log.scrollIntoView({ block: "nearest" });
-  }
+  updateLog(() => {
+    settle(stage);
+    if (active && ["catalog", "analyze", "select", "verify", "retry"].includes(stage)) {
+      row.classList.add("current");
+      row.firstChild.replaceWith(icon("loader-circle"));
+      lastRow = row;
+    }
+    log.append(row);
+  });
 }
 export function resetOutput() {
   hasRun = false;
+  expandOutput = true;
+  log.replaceChildren();
   records.length = 0;
   $("#cards").replaceChildren();
   $(".empty").hidden = false;
@@ -82,8 +164,7 @@ function tab(results) {
     button.tabIndex = current ? 0 : -1;
     $("#" + id).hidden = !current;
   }
-  $("#copy").title = results ? "Copy results as JSON" : "Copy activity";
-  $("#copy").setAttribute("aria-label", $("#copy").title);
+  outputControls();
   $("#copy").disabled = results && !records.length;
   $("#download").hidden = !results || !records.length;
   if (!results) log.scrollTop = log.scrollHeight;
@@ -173,7 +254,6 @@ export function begin(count) {
   startTime = performance.now();
   timer();
   elapsed = setInterval(timer, 500);
-  log.replaceChildren();
   $(".empty p").textContent = "Results will appear as each alert finishes.";
   $(".run-summary").hidden = false;
   $("#run-label").textContent = "Preparing analysis…";
@@ -183,6 +263,10 @@ export function begin(count) {
 }
 export function eventReceived(event, alerts) {
   const { type, stage, index, detail, result } = event;
+  if (type === "model_delta") {
+    modelDelta(event.channel, event.text);
+    return;
+  }
   if (type === "progress") {
     if (stage === "start") $("#run-label").textContent = "Analyzing alert " + (index + 1) + " of " + total;
     line(stage, detail);
@@ -209,7 +293,6 @@ export function finish(interruption) {
   clearInterval(elapsed);
   timer();
   active = false;
-  settle();
   $("#progress").value = records.length;
   const summary =
     interruption ||
@@ -225,6 +308,8 @@ export function finish(interruption) {
     tab(false);
   } else {
     line("done", summary);
+    // Leave the log in place if the user scrolled back to inspect an earlier response.
+    if (!$("#activity").hidden && !following()) return;
     tab(true);
   }
   const panel = $(".output");
@@ -244,7 +329,14 @@ $("#download").onclick = () => {
 $("#copy").onclick = async () => {
   const text = $("#results").hidden
     ? [...log.children]
-        .map((row) => [...row.querySelectorAll("span,time")].map((n) => n.textContent).join(" · "))
+        .map((row) => {
+          const heading = [...row.querySelectorAll("span,time")].map((n) => n.textContent).join(" · ");
+          const output = [...row.querySelectorAll("details")].map(
+            (panel) =>
+              panel.querySelector("summary").innerText + "\n" + panel.querySelector("pre").textContent,
+          );
+          return [heading, ...output].join("\n");
+        })
         .join("\n")
     : asJson();
   try {
