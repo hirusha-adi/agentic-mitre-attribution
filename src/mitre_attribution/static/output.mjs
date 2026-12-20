@@ -16,6 +16,7 @@ const stages = {
   expand: ["list-tree", "Expand"],
   verify: ["shield-check", "Verify"],
   retry: ["rotate-cw", "Retry"],
+  discard: ["list-filter", "Evidence"],
   finish: ["circle-check", "Match"],
   error: ["circle-alert", "Error"],
   done: ["check-check", "Complete"],

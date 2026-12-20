@@ -217,6 +217,22 @@ def test_invalid_verdict_is_not_emitted(change):
     assert "fabricated quote" not in str(exc.value)
 
 
+def test_mixed_ranked_retry_keeps_only_candidates_with_valid_ids_and_evidence():
+    mixed = {
+        "techniques": [
+            POWERSHELL,
+            dict(POWERSHELL, id="T9999"),
+            dict(POWERSHELL, id="T1059", evidence="not present in the alert"),
+        ]
+    }
+    agent = scripted(PLAN, {"selected_ids": ["T1059.001"], "more_keywords": []}, mixed, mixed)
+    agent.progress = Mock()
+    result = agent.enrich(ALERT)
+    assert result["mitre_attack"]["techniques"] == [{**POWERSHELL, "name": "PowerShell"}]
+    assert agent.model.complete.call_count == 4
+    agent.progress.assert_any_call("discard", "Omitted 2 unverified candidates after retry")
+
+
 def test_malformed_response_can_recover_and_alert_collision_is_safe():
     agent = scripted("malformed", {"keywords": []})
     assert agent.enrich(ALERT, include_description=False)["mitre_attack"]["techniques"] == []

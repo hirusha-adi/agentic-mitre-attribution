@@ -150,14 +150,26 @@ class Attributor:
             if isinstance(result, Selection) and not set(result.selected_ids) <= set(allowed):
                 correction = "\nSelect only IDs in the results, or an empty list."
                 continue
-            if isinstance(result, Verdict) and any(
-                m.id not in allowed or not _contains(data["alert"], m.evidence)
-                for m in result.techniques
-            ):
-                correction = (
-                    "\nUse listed IDs and literal alert quotes only. Omit unverifiable matches."
-                )
-                continue
+            if isinstance(result, Verdict):
+                verified = [
+                    m
+                    for m in result.techniques
+                    if m.id in allowed and _contains(data["alert"], m.evidence)
+                ]
+                rejected = len(result.techniques) - len(verified)
+                if rejected:
+                    # A weak alternative should not wipe out the other matches
+                    # if its evidence still fails after the correction request.
+                    if correction and verified and self.technique_target:
+                        self._report(
+                            "discard",
+                            f"Omitted {rejected} unverified "
+                            f"{'candidate' if rejected == 1 else 'candidates'} after retry",
+                        )
+                        result.techniques = verified
+                    else:
+                        correction = "\nUse listed IDs and literal alert quotes only. Omit unverifiable matches."
+                        continue
             return result
         raise RuntimeError(f"Invalid {output.__name__} response after two attempts.{correction}")
 

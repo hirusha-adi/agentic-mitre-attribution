@@ -86,7 +86,7 @@ For [the example alert](examples/alert.json), a typical added field looks like t
 
 The agent aims for **five or more techniques** per alert, ordered by confidence. It includes lower-confidence alternatives when there is a specific clue to cite. A sparse alert can yield fewer matches or `"techniques": []`. A detailed one can yield more than five. Each ID appears once and keeps its strongest score.
 
-Confidence is the model's assessment of the mapping on a 0–1 scale. It is uncalibrated and says nothing about alert severity. The model can miss or misinterpret behavior, even with a correct quote. Review the evidence before acting. Invalid model responses fail explicitly after one correction attempt.
+Confidence is the model's assessment of the mapping on a 0–1 scale. It is uncalibrated and says nothing about alert severity. The model can miss or misinterpret behavior, even with a correct quote. Review the evidence before acting. Invalid model responses trigger one correction attempt. If only some IDs or quotes in a ranked reply still fail validation, the agent drops those rows and reports the count in Agent activity. Malformed or wholly invalid replies fail explicitly.
 
 ## How attribution works
 
