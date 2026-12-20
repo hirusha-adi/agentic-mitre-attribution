@@ -1,6 +1,96 @@
 # Agentic MITRE Attribution
 
-Map SOC alerts from any SIEM to MITRE ATT&CK Enterprise techniques and sub-techniques. The agent adds a `mitre_attack` field to each alert with an optional summary, ranked matches, evidence quotes, reasons and confidence scores.
+**Can a local language model find the right ATT&CK sub-technique by refining keyword searches?**
+
+This project explores agentic retrieval-augmented generation (RAG) for SOC alerts. A local model translates vendor-specific events into search phrases, reads matching MITRE ATT&CK Enterprise definitions and decides when to search again. Retrieval uses an in-memory keyword index and ATT&CK's parent–child relationships. It requires no embedding model or vector database.
+
+[Retrieval experiment](#retrieval-experiment) · [Evaluation plan](#evaluation-plan) · [Quick start](#quick-start) · [Architecture](#architecture)
+
+## Agentic RAG workflow
+
+```mermaid
+flowchart TD
+    A["Raw SOC alert"] --> B["LLM behavior extraction"]
+    B --> C["Keyword search"]
+    C --> D["MITRE ATT&CK catalog"]
+    D -->|Matching definitions| E["LLM candidate selection"]
+    E -->|New search phrases| C
+    E --> F["Parent and child expansion"]
+    F --> G["LLM verification"]
+    G --> H["Deterministic validation"]
+    H --> I["Ranked attribution results"]
+```
+
+The [example alert](examples/alert.json) reports that a PowerShell script enumerated running processes. The agent needs to account for both the interpreter and the action.
+
+1. **Extract behaviors.** The model proposes phrases such as `PowerShell script` and `process enumeration`. It can also write a short description. Only the original alert supplies evidence.
+2. **Search and refine.** The [keyword index](src/mitre_attribution/search.py) favors rare terms and matches in technique names. It interleaves hits across phrases. The model reviews the accumulated definitions alongside the alert, selects IDs and can request new phrases for up to three rounds in total.
+3. **Expand and verify.** Selecting Command and Scripting Interpreter (`T1059`) brings its children, including PowerShell (`T1059.001`), into review. Selecting a child brings in its parent. Ranked review also considers additional search hits. A fresh model call checks the proposals against the alert and returns a quote, reason and confidence for each match.
+4. **Validate and rank.** Python checks the schema, allowed IDs, score bounds and literal quotes against individual input values. It resolves names from the catalog and keeps the highest score per ID. When a parent and child compete, the higher score wins. Ties favor the child.
+
+The agent requests one correction for an invalid reply. Ranked review can retain valid rows if other IDs or quotes still fail. A malformed or wholly invalid reply after retry produces an error.
+
+## Retrieval experiment
+
+An Exchange alert records `Add-RecipientPermission` with `SendAs` rights. How much does query wording affect the rank of [T1098.002 · Additional Email Delegate Permissions](https://attack.mitre.org/techniques/T1098/002/)?
+
+Each hand-written query ran separately against the same 706 active techniques and sub-techniques in the [pinned Enterprise ATT&CK catalog](https://github.com/mitre/cti/blob/e79c7c53d13c08cc21ba3ad77d4f8f49bf64ff07/enterprise-attack/enterprise-attack.json). Rank 1 is the first result.
+
+| Query | Rank of T1098.002 |
+| --- | ---: |
+| `SendAs` | No hits |
+| `Add-RecipientPermission` | 8 |
+| `mailbox SendAs permission` | 2 |
+| `email delegation` | 1 |
+
+For this technique, the only matching term in `Add-RecipientPermission` was `add`. Describing the behavior as `email delegation` moved the technique to first place.
+
+In the run that prompted this experiment, the final output included the parent (`T1098`) and missed `T1098.002`. The exported result alone cannot tell us whether the agent missed the child during retrieval, rejected it during verification or removed it when comparing scores. That distinction drives the evaluation plan below.
+
+<details>
+<summary>Reproduce the rankings without a model</summary>
+
+Run this from the checkout with [uv](https://docs.astral.sh/uv/). It downloads the exact bundle to a temporary directory. Passing all four phrases to a single search would interleave their rankings.
+
+```sh
+uv run python - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.request import urlretrieve
+from mitre_attribution import TechniqueTools, load_catalog
+
+revision = "e79c7c53d13c08cc21ba3ad77d4f8f49bf64ff07"
+url = f"https://raw.githubusercontent.com/mitre/cti/{revision}/enterprise-attack/enterprise-attack.json"
+with TemporaryDirectory() as directory:
+    bundle = Path(directory) / "enterprise-attack.json"
+    urlretrieve(url, bundle)
+    tools = TechniqueTools(load_catalog(bundle))
+
+queries = ["SendAs", "Add-RecipientPermission", "mailbox SendAs permission", "email delegation"]
+for query in queries:
+    ids = [hit["id"] for hit in tools.search(query, limit=16)]
+    rank = ids.index("T1098.002") + 1 if "T1098.002" in ids else "No match in top 16"
+    if not ids:
+        rank = "No hits"
+    print(query, rank)
+PY
+```
+
+</details>
+
+## Evaluation plan
+
+The experiment isolates query wording for one known target. Can the model generate useful phrases on unseen alerts? How does that affect final accuracy compared with vector retrieval?
+
+Compare a direct LLM baseline, single-pass keyword search, this iterative workflow and vector retrieval on the same held-out alerts. Pin the model, catalog and generation settings. Give retrieval methods the same candidate budget. Keep reference labels out of prompts and include benign events that resemble suspicious activity.
+
+| Research question | What to measure |
+| --- | --- |
+| Does another search round help? | Recall of reference IDs in the first 5, 10 and 16 hits, then the number of new reference IDs found in later rounds. |
+| Does hierarchy expansion recover specific techniques? | Exact sub-technique recall before expansion, after expansion and in the final output. |
+| How does a five-match target affect precision? | Compare strict and ranked review on exact-ID precision, recall, abstentions and false positives on benign alerts. |
+| Are confidence scores useful? | Group predictions by score and measure the fraction analysts confirm in each group. |
+| What does iteration cost? | Calls per alert, median latency and 95th-percentile latency. |
 
 ## Quick start
 
@@ -16,41 +106,16 @@ Open [127.0.0.1:8741](http://127.0.0.1:8741). The server listens on loopback onl
 
 **Before using sensitive alerts**, check **Settings**. The selected model endpoint receives the entire alert, and the browser saves runs to [local history](#local-history) by default.
 
-1. Choose **Load example**, paste alerts or drop a file. Auto-detect accepts a JSON object, an array of objects, JSON Lines or one multiline text alert. Choose **Text per line** for separate log entries.
-2. Select a model and click **Run analysis** (Ctrl/⌘ + Enter). Expand a step in **Agent activity** to inspect the search terms, candidate counts and streaming model output.
-3. In **Results**, compare techniques, select **View evidence** to check a quote or export enriched JSON. Results appear as each alert finishes. A failed alert has its own error and the batch continues.
-
-## Architecture
-
-```mermaid
-flowchart TD
-    Browser["Web UI"] <-->|"Alerts and live events"| Web["Flask API"]
-    Web <-->|"Optional"| History[("SQLite history")]
-    Web <--> Agent["Attributor"]
-    CLI["CLI or Python"] <--> Agent
-    Agent <-->|"Structured JSON"| Model["OpenAI-compatible model"]
-    Agent <-->|"Search, expand, lookup"| Tools["TechniqueTools"]
-    Bundle["ATT&CK STIX bundle"] -->|mitreattack-python| Tools
-```
-
-The [web server](src/mitre_attribution/web.py), [CLI](src/mitre_attribution/cli.py) and Python API all call [`Attributor.enrich()`](src/mitre_attribution/agent.py) once per alert. A batch shares the catalog and its in-memory keyword index. Each alert gets fresh model requests. Previous alerts and saved runs never enter the model context.
-
-The [model client](src/mitre_attribution/llm.py) requests strict JSON Schema output from `POST /v1/chat/completions`. The model chooses search phrases and candidate IDs. Python runs the [catalog tools](src/mitre_attribution/tools.py) directly. This requires no embeddings, vector database or provider-specific tool calling.
-
-### How one alert becomes a result
-
-The [example alert](examples/alert.json) says “An unauthorized PowerShell script enumerated running processes on this host.”
-
-1. **Extract behaviors.** The model proposes search phrases such as `PowerShell script` and `process enumeration`. It can also write a one-sentence description. Only the original alert supplies evidence.
-2. **Search and refine.** The [keyword index](src/mitre_attribution/search.py) gives more weight to rare terms and matches in technique names. It interleaves hits across phrases so both behaviors get considered. The model selects IDs and can request new phrases for up to three search rounds in total.
-3. **Review related techniques.** The agent expands selected IDs to include immediate parents or children. For example, selecting Command and Scripting Interpreter (`T1059`) brings PowerShell (`T1059.001`) into review. Ranked review also considers additional search hits. A fresh model call compares proposals with the original alert.
-4. **Validate and rank.** Python checks the schema, proposed IDs, score bounds and whether each quote occurs in a single input value. It resolves names from the catalog, keeps the highest score per ID and sorts by confidence. When a parent and child compete, the higher score wins. Ties favor the child.
-
-The agent requests one correction for an invalid reply. Ranked review can keep valid rows if other IDs or quotes still fail. A malformed or wholly invalid reply after retry produces an error.
+1. Choose **Load example**, paste alerts or drop a file. Auto-detect accepts JSON objects, arrays, JSON Lines or one multiline text alert. Choose **Text per line** for separate log entries.
+2. Select a model and click **Run analysis** (Ctrl/⌘ + Enter). Inspect search terms, candidate counts and model output in **Agent activity**.
+3. In **Results**, check the evidence or export enriched JSON. Each alert gets its own result or error.
 
 ### Example output
 
-Only the added field is shown. The agent preserves the input fields and rejects alerts that already contain a top-level `mitre_attack` field.
+The agent adds `mitre_attack` to the original alert and rejects inputs that already contain that field at the top level.
+
+<details>
+<summary>Example enrichment for the PowerShell alert</summary>
 
 ```json
 {
@@ -76,13 +141,32 @@ Only the added field is shown. The agent preserves the input fields and rejects 
 }
 ```
 
-**Technique target per alert** defaults to five or more, including tentative alternatives. You can raise the target to 10 or 20, or choose **Strict review** for directly supported matches without a target. Sparse evidence can yield fewer matches or an empty list.
+</details>
+
+**Technique target per alert** defaults to five or more, including tentative alternatives. The UI also offers 10, 20 and **Strict review**. Strict review has no count target. Either mode can return an empty list.
 
 **Confidence** is an uncalibrated 0–1 estimate of support for the mapping. The UI labels scores below 50% as **Low confidence**. Check each reason against the evidence. A model can quote the alert accurately and still misinterpret it.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    Browser["Web UI"] <-->|"Alerts and live events"| Web["Flask API"]
+    Web <-->|"Optional"| History[("SQLite history")]
+    Web <--> Agent["Attributor"]
+    CLI["CLI or Python"] <--> Agent
+    Agent <-->|"Structured JSON"| Model["OpenAI-compatible model"]
+    Agent <-->|"Search, expand, lookup"| Tools["TechniqueTools"]
+    Bundle["ATT&CK STIX bundle"] -->|mitreattack-python| Tools
+```
+
+The [web server](src/mitre_attribution/web.py), [CLI](src/mitre_attribution/cli.py) and Python API call [`Attributor.enrich()`](src/mitre_attribution/agent.py) once per alert. A batch shares the catalog and index. Previous alerts and saved runs never enter the model context.
+
+The [model client](src/mitre_attribution/llm.py) requests strict JSON Schema output from `POST /v1/chat/completions`. Python runs the [catalog tools](src/mitre_attribution/tools.py) directly, so providers need no native tool calling.
+
 ## Configuration
 
-Use **Settings** in the browser or these options with `mitre-attribute`. The server also reads the environment variables below.
+Configure the browser in **Settings**. The CLI and web server both read the environment variables below.
 
 | Setting | CLI flag or environment variable | Behavior |
 | --- | --- | --- |
@@ -95,18 +179,16 @@ Use **Settings** in the browser or these options with `mitre-attribute`. The ser
 
 ### ATT&CK catalog
 
-In automatic mode, the [loader](src/mitre_attribution/catalog.py) checks the [Enterprise STIX 2.0 bundle](https://github.com/mitre/cti/tree/master/enterprise-attack) at the start of each run. It refreshes the cache if missing, invalid or at least 24 hours old. [MITRE's Python library](https://github.com/mitre-attack/mitreattack-python) reads active techniques and sub-techniques before the loader replaces the cache. If automatic refresh fails, the loader warns and uses a valid older copy when available.
+For repeatable experiments, use `--catalog PATH` to pin a local [Enterprise STIX 2.0 bundle](https://github.com/mitre/cti/tree/master/enterprise-attack). The [loader](src/mitre_attribution/catalog.py) reads active techniques and sub-techniques with [MITRE's Python library](https://github.com/mitre-attack/mitreattack-python).
 
-The cache lives at `~/.cache/mitre-attribution/enterprise-attack.json`. Set `XDG_CACHE_HOME` to change the cache root.
+Each run checks the cache at `~/.cache/mitre-attribution/enterprise-attack.json` (or under `XDG_CACHE_HOME`) in automatic mode. The loader refreshes the cache if it is missing, invalid or at least 24 hours old. If the download fails, it can reuse a valid older copy.
 
-- **Update now** or `--update-only` refreshes the cache without calling the model. Use `--refresh` to update before analysis. An explicit refresh failure returns an error.
-- `--offline` reads only the cache. `--catalog PATH` reads a specific local bundle. Both still require a model endpoint for analysis.
+- **Update now** or `--update-only` refreshes the cache without calling the model. Use `--refresh` to update before analysis. Explicit refresh failures return an error.
+- `--offline` reads only the cache. Analysis still needs a model endpoint.
 
 ### Local history
 
-In **History**, search by alert content, technique or model. Export or delete a run, or select **Reuse input** to load the alerts into the editor without starting analysis.
-
-The [history store](src/mitre_attribution/history.py) saves inputs, model, target, time and status, then records each result or error as it arrives. Interrupted batches retain completed work. The store excludes the configured API key and live model stream.
+Use **History** to search, export, delete or reuse a run. The [history store](src/mitre_attribution/history.py) saves inputs, model, target, time and status, then records each result or error as it arrives. It excludes the configured API key and live model stream.
 
 SQLite stores alerts **unencrypted** at `~/.local/share/mitre-attribution/history.sqlite3` (or under `XDG_DATA_HOME`). Anyone with access to the local server can view them. Turn off **Save runs to local history** before a run to exclude it. The browser remembers this preference. The CLI and Python agent never write web history.
 
@@ -155,9 +237,7 @@ curl -N http://127.0.0.1:8741/api/analyze \
   -d '{"alerts":[{"message":"One failed login"}],"settings":{"technique_target":0}}'
 ```
 
-Direct API clients enable live model output and history by setting `settings.stream_model` and `settings.save_history` to `true` independently. Model streaming adds `model_delta` events for draft JSON and any provider-supplied reasoning.
-
-The web UI streams model output by default. For the default local model, choose **Reasoning effort → Low** or higher to inspect reasoning. Disable model streaming if the endpoint rejects it.
+Direct clients opt into history with `settings.save_history` and model output with `settings.stream_model`. The latter adds `model_delta` events for draft JSON and any provider-supplied reasoning. The UI enables both by default. On the default local model, choose **Reasoning effort → Low** or higher to inspect reasoning.
 
 ## Checks
 
