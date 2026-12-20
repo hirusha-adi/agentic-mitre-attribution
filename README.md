@@ -4,7 +4,7 @@
 
 This project explores agentic retrieval-augmented generation (RAG) for SOC alerts. A local model translates vendor-specific events into search phrases, reads matching MITRE ATT&CK Enterprise definitions and decides when to search again. Retrieval uses an in-memory keyword index and ATT&CK's parent–child relationships. It requires no embedding model or vector database.
 
-[Retrieval experiment](#retrieval-experiment) · [Evaluation plan](#evaluation-plan) · [Quick start](#quick-start) · [Architecture](#architecture)
+[Splunk benchmark](benchmark.md) · [Retrieval experiment](#retrieval-experiment) · [Evaluation plan](#evaluation-plan) · [Quick start](#quick-start) · [Architecture](#architecture)
 
 ## Agentic RAG workflow
 
@@ -45,7 +45,7 @@ Each hand-written query ran separately against the same 706 active techniques an
 
 For this technique, the only matching term in `Add-RecipientPermission` was `add`. Describing the behavior as `email delegation` moved the technique to first place.
 
-In the run that prompted this experiment, the final output included the parent (`T1098`) and missed `T1098.002`. The exported result alone cannot tell us whether the agent missed the child during retrieval, rejected it during verification or removed it when comparing scores. That distinction drives the evaluation plan below.
+The [Exchange benchmark trace](benchmark.md#alert-02) shows why retrieval and final attribution need separate measurements. Qwen3.5 9B found `T1098.002` in the first search and proposed it in the corrected verdict. Its evidence quote failed validation, so only the parent `T1098` survived from that family.
 
 <details>
 <summary>Reproduce the rankings without a model</summary>
@@ -78,9 +78,13 @@ PY
 
 </details>
 
+## Splunk benchmark
+
+The [ten-alert benchmark](benchmark.md) compares Qwen3.5 9B, Qwen2.5 Coder 7B and DeepSeek V4.1 Flash on the same [Splunk BOTS v3 inputs](examples/alerts-splunk.json). It tracks reference IDs from search to final output and records each returned technique, quote, reason and confidence score.
+
 ## Evaluation plan
 
-The experiment isolates query wording for one known target. Can the model generate useful phrases on unseen alerts? How does that affect final accuracy compared with vector retrieval?
+The benchmark varies the model while keeping keyword retrieval fixed. How well do the models generate search phrases on unseen alerts? How does the retrieval method affect final accuracy?
 
 Compare a direct LLM baseline, single-pass keyword search, this iterative workflow and vector retrieval on the same held-out alerts. Pin the model, catalog and generation settings. Give retrieval methods the same candidate budget. Keep reference labels out of prompts and include benign events that resemble suspicious activity.
 
